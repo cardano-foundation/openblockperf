@@ -32,3 +32,4 @@ logs*
 *.fuse*
 .python-version
 build/*
+input/*

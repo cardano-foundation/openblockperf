@@ -9,6 +9,12 @@ generation (cardano-node / diffusion start, not a chain epoch).
 HandshakeSuccess opens it. InboundGovernor and PeerSelection temperatures
 fill it. MuxErrored, orderly demote, CoolingToCold, or a node restart close it.
 
+## Decisions (2026-11-20)
+
+1. **Inbound/outbound** name bearer establishment only; **upstream/downstream**
+   name bearer usage only. Not the same. Full note: `network-terminology.md`.
+   Do not mix these names in code, API fields, or docs.
+
 ## Decisions (2026-09-20)
 
 1. Key by **connection**, not by remote IP. Same IP can be we-dialed `:3001`

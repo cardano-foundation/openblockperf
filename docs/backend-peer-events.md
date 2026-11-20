@@ -14,6 +14,8 @@ submit failures.
 
 Related:
 
+- Terminology (inbound/outbound vs upstream/downstream):
+  `docs/network-terminology.md`
 - Blocksample 2nd/3rd announcers: `docs/backend-blocksample.md`
 - Plan overview: `docs/peer-data-plan.md`
 - Operator local list: `docs/peers.md`

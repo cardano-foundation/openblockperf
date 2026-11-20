@@ -1,0 +1,22 @@
+---
+description: Cardano network term axes (inbound/outbound vs upstream/downstream)
+alwaysApply: true
+---
+
+# Network terminology
+
+Hard rule from node network developers:
+
+> Inbound/outbound are for bearer establishment, upstream/downstream are
+> for bearer usage. These are not the same and must have proper names.
+
+- **Inbound / outbound**: who established the bearer (we dialed vs they
+  dialed / we accepted). Duplex = both legs on one TCP.
+- **Upstream / downstream**: how the bearer is used for diffusion
+  (we fetch blocks from upstream; we serve downstream). Blocks flow
+  upstream to downstream; txs often the other way.
+- **Do not** rename or document one axis with the other word.
+- Prefer Blueprint / network-stack terms over inventing synonyms.
+  Full note: `docs/network-terminology.md`.
+- Current oBPF `direction` / `we_dialed` / IG vs PeerSelection tracks are
+  establishment (inbound/outbound), not upstream/downstream.

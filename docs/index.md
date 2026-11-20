@@ -8,6 +8,8 @@ can be categorize into three main parts.
     See blocksample.md
 * **Node Peers** is about connection sessions (HandshakeSuccess, temperatures,
     node generation / restart). See peers.md.
+    Terminology (inbound/outbound vs upstream/downstream):
+    network-terminology.md
     Backend ingest notes: backend-peer-events.md, backend-blocksample.md
     Plan: peer-data-plan.md
     Local metrics: local-peer-metrics.md
