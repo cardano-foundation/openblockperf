@@ -63,8 +63,16 @@ Amaru-relevant flags:
 - `--api-key` / `--api-key-file` / `--api-key-mode` (same as Haskell)
 
 For JSON traces from the node itself, operators typically set
-`AMARU_WITH_JSON_TRACES=true` (or `--with-json-traces`) so journald lines
-match what the Amaru peer parser expects.
+`AMARU_WITH_JSON_TRACES=true` (or `--with-json-traces` / `--log-json`) so
+journald lines match what the Amaru parser expects.
+
+Blocksamples need blockperf at DEBUG (always DEBUG after Amaru #1683):
+
+```bash
+AMARU_LOG=info,amaru::blockperf=debug
+```
+
+Without that filter, INFO-only journals miss every blocksample step.
 
 ## Coverage by Amaru install method
 

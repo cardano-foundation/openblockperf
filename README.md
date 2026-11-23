@@ -361,9 +361,10 @@ You can generate and register your own stake pools Calidus key for example
 with this [SPO script](https://github.com/gitmachtl/scripts/blob/master/cardano/mainnet/15_calidusPoolKey.sh)
 or by using the CNTools text UI (Pool > Calidus > ...)
 
-During registration the `blockperf register-calidus` command gets a challenge
-and will sign it with your Calidus key. The provided API key is assigned to
-this Calidus Keys Stakepool(s).
+During registration the `blockperf register-calidus` command POSTs to
+`/registration/calidus/challenge`, signs the challenge with your Calidus key,
+then POSTs to `/registration/calidus/submit`. The issued API key is assigned to
+this Calidus key's stake pool(s). See cardano-foundation/openblockperf#34.
 
 ```bash
 blockperf register-calidus --pool-id [your pools bech32 id] --calidus-skey [path to your calidus skey file]

@@ -98,7 +98,8 @@ pub struct RegistrationChallengeResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubmitSignedChallengeResponse {
-    pub apikey: String,
+    /// Issued ApiKey. Missing/null must be treated as failure (see GH #34).
+    pub apikey: Option<String>,
 }
 
 pub struct ApiClient {
@@ -225,16 +226,30 @@ impl ApiClient {
             pool_id_bech32: &'a str,
             signature_hex: &'a str,
         }
-        let resp: SubmitSignedChallengeResponse = self
+        // Backend no longer serves /registration/submit (404); use calidus/submit.
+        let value: serde_json::Value = self
             .post_json(
-                "registration/submit",
+                "registration/calidus/submit",
                 &Req {
                     pool_id_bech32,
                     signature_hex,
                 },
             )
             .await?;
-        Ok(resp.apikey)
+        if value.is_null() {
+            return Err(anyhow!(
+                "Calidus registration returned null response body"
+            ));
+        }
+        let resp: SubmitSignedChallengeResponse = serde_json::from_value(value)
+            .map_err(|e| anyhow!("Calidus registration response parse failed: {e}"))?;
+        match resp.apikey.filter(|k| !k.is_empty()) {
+            Some(apikey) => Ok(apikey),
+            None => Err(anyhow!(
+                "Calidus registration returned no apikey; \
+                 backend may have failed or returned an unexpected body"
+            )),
+        }
     }
 
     pub async fn refresh_endpoints(&mut self) -> Result<()> {
@@ -265,5 +280,20 @@ mod tests {
         let parsed: IpRegistrationResponse = serde_json::from_value(reg).unwrap();
         assert_eq!(parsed.status, "registered");
         assert_eq!(parsed.apikey.as_deref(), Some("test-api-key"));
+    }
+
+    #[test]
+    fn calidus_submit_response_requires_apikey() {
+        let ok: SubmitSignedChallengeResponse =
+            serde_json::from_value(serde_json::json!({"apikey": "pk_ok"})).unwrap();
+        assert_eq!(ok.apikey.as_deref(), Some("pk_ok"));
+
+        let missing: SubmitSignedChallengeResponse =
+            serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(missing.apikey.is_none());
+
+        let null_field: SubmitSignedChallengeResponse =
+            serde_json::from_value(serde_json::json!({"apikey": null})).unwrap();
+        assert!(null_field.apikey.is_none());
     }
 }

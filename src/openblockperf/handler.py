@@ -132,14 +132,28 @@ class EventHandler:
         return await self.dispatch_event(event)
 
     async def _handle_amaru_message(self, raw_message: dict):
-        """Amaru peer-session path (v0). Blocksamples not parsed yet."""
+        """Amaru path: peer sessions and/or blockperf → BlockSampleGroup."""
+        handled = 0
+
+        block_events = self.amaru_bridge.parse_block_events(raw_message)
+        if block_events is not None:
+            for event in block_events:
+                await self._on_block_sample_event(event)
+                handled += 1
+            # tip.adopt is recognized with zero events (fork_kind side effect)
+            if not block_events:
+                handled += 1
+
         action = parse_amaru_peer_action(raw_message)
-        if action is None:
+        if action is not None:
+            reports = self.amaru_bridge.apply_action(action)
+            for report in reports:
+                await self._submit_report(report)
+            handled += max(len(reports), 1) if action.kind.value != "ignore" else 0
+
+        if handled == 0:
             raise UnknowEventNameSpaceError()
-        reports = self.amaru_bridge.apply_action(action)
-        for report in reports:
-            await self._submit_report(report)
-        return len(reports)
+        return handled
 
     async def flush_peer_reports(self) -> int:
         """Mark useful sessions, TTL-close stale ones, prune idle. Returns submit count."""

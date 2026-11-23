@@ -4,6 +4,7 @@ import rich
 from openblockperf import __version__
 from openblockperf.config import AppSettings
 from openblockperf.discovery import EndpointPool
+from openblockperf.errors import ApiError
 from openblockperf.ip_obfuscate import obfuscate_ip
 from openblockperf.logging import logger
 from openblockperf.models.events import PeerEvent
@@ -181,11 +182,22 @@ class BlockperfApiClient:
         self,
         signature_hex: str,
         pool_id_bech32: str | None = None,
-    ):
-        """ """
+    ) -> SubmitSignedChallengeResponse:
+        """Submit a Calidus-signed challenge and return the issued ApiKey."""
         sscr = SubmitSignedChallengeRequest(signature_hex=signature_hex, pool_id_bech32=pool_id_bech32)
         logger.debug("Sending signed challenge", request=sscr)
-        return await self._api.post("/registration/submit", sscr, SubmitSignedChallengeResponse)
+        response = await self._api.post(
+            "/registration/calidus/submit",
+            sscr,
+            SubmitSignedChallengeResponse,
+        )
+        # Backend used to return JSON null on some failures; never treat that as success.
+        if not isinstance(response, SubmitSignedChallengeResponse) or not response.apikey:
+            raise ApiError(
+                "Calidus registration returned no apikey; "
+                "backend may have failed or returned an unexpected body"
+            )
+        return response
 
     async def submit_peer_event(self, peer: Peer, event: PeerEvent):
         """Creates the request to submit a peer event.

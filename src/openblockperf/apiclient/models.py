@@ -62,7 +62,9 @@ class SubmitSignedChallengeRequest(BaseModel):
 
 
 class SubmitSignedChallengeResponse(BaseModel):
-    apikey: str
+    # Optional so a null/missing field becomes a clear ApiError in the client
+    # instead of AttributeError / opaque ValidationError (GH #34).
+    apikey: str | None = None
 
 
 class ClientInfoRequest(BaseModel):

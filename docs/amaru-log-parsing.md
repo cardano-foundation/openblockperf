@@ -1,18 +1,25 @@
-# Amaru log parsing (peer events first)
+# Amaru log parsing
 
 Companion to [haskell-log-parsing.md](haskell-log-parsing.md).
-Based on ~8h INFO from `logs/amaru/first-startup/amaru_INFO.log`
-(Amaru `10.11.0`, git `33e623a0…`) plus notes in `logs/amaru/keywords.txt`.
+Amaru #1683 (`improve oBPF traces`, 2026-11-22) adds field-complete
+`amaru::blockperf` steps. Client handoff:
+`input/openblockperf-client-briefing_from-amaru.md`.
 
-## Verdict (2026-09-23)
+## Verdict (2026-11-23)
 
-1. **Peer events: yes, we can start.** INFO already has a usable
-   open → use → close lifecycle keyed by `conn_id` + `peer`.
-2. **Blocksamples: not yet.** Only `tip.adopt` (and rare
-   `block.switch_fork`) on `amaru::consensus`. No header-from-peer,
-   fetch-request, or completed-fetch equivalents in this INFO set.
-3. **Do not** wait for a perfect Warm/Hot mirror. Map Amaru
-   `local_use` onto our session temperatures with explicit aliases.
+1. **Blocksamples: yes.** Four DEBUG steps on `amaru::blockperf`
+   (`header.announced` → `block.requested` → `block.received` →
+   `block.adopted`) fill a complete `BlockSampleGroup`. Join
+   `tip.adopt.adopt_kind` when present for fork vs roll-forward.
+2. **Peer events: subset.** Open / `local_use` temperature / close /
+   restart still work. Handshake now carries `n2n_version`,
+   `initiator_only_diffusion_mode`, `peer_sharing`. No dual IG+PS
+   Warm/Hot tracks.
+3. **Operator must enable blockperf DEBUG**, e.g.
+   `AMARU_LOG=info,amaru::blockperf=debug` (always DEBUG after #1683,
+   including while live).
+
+Older INFO-only scrape notes below remain useful for peer lifecycle.
 
 ## Log shape
 
@@ -203,6 +210,20 @@ default `0.0.0.0:3000`. For logfile mode set `node_unit_name` to `""`
 disable until Amaru has an equivalent. JSON journal lines need
 `AMARU_WITH_JSON_TRACES` (or `--with-json-traces`).
 
-Still missing for blocksamples in INFO scraping: dedicated signals instead.
-Full catalogue for the Amaru team (startup, blocksample with deltas, battles,
-rollbacks, peer session changes): [obpf-amaru-signals.md](obpf-amaru-signals.md).
+## Blocksamples (after Amaru #1683)
+
+Require `amaru::blockperf=debug` (JSON / journal). Map into the same
+`BlockSampleEvent` types as Haskell:
+
+| Amaru `fields.message` | → client event |
+|------------------------|----------------|
+| `header.announced` | `DownloadedHeaderEvent` (`peer`, `rank`, `slot`, `block_height`) |
+| `block.requested` | one `SendFetchRequestEvent` per entry in `peers` |
+| `block.received` | `CompletedBlockFetchEvent` (`peer`, `size`, prefer first / rank=1) |
+| `block.adopted` | `AddedToCurrentChainEvent` (or `SwitchedToAFork` if earlier `tip.adopt` said `fork_switch`) |
+
+Golden fixture: `testdata/amaru/blocksample_86202e50.json`.
+
+Code: `src/openblockperf/amaru.py` + `rust/src/amaru.rs`.
+Desired single-line `obpf.blocksample` catalogue remains optional:
+[obpf-amaru-signals.md](obpf-amaru-signals.md).

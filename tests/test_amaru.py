@@ -1,5 +1,7 @@
-"""Tests for Amaru peer-session v0 parsing."""
+"""Tests for Amaru peer-session + blockperf parsing."""
 
+import json
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -7,19 +9,29 @@ import pytest
 from openblockperf.amaru import (
     AmaruPeerBridge,
     is_amaru_message,
+    parse_amaru_block_events,
     parse_amaru_peer_action,
     parse_peer_hostport,
 )
+from openblockperf.blocksamplegroup import BlockSampleGroup
 from openblockperf.errors import UnknowEventNameSpaceError
 from openblockperf.models.peer import CloseReason, EventRole, PeerState
 from openblockperf.peer_tracker import PeerTracker
 
+_TESTDATA = Path(__file__).resolve().parents[1] / "testdata"
 
-def _line(message: str, *, ts: str = "2026-09-22T11:55:29.533558Z", **fields) -> dict:
+
+def _line(
+    message: str,
+    *,
+    ts: str = "2026-09-22T11:55:29.533558Z",
+    target: str = "amaru::protocols",
+    **fields,
+) -> dict:
     return {
         "timestamp": ts,
         "level": "INFO",
-        "target": "amaru::protocols",
+        "target": target,
         "fields": {"message": message, **fields},
     }
 
@@ -42,7 +54,92 @@ class TestParseHelpers:
         assert parse_peer_hostport("[2001:db8::1]:3001") == ("2001:db8::1", 3001)
 
     def test_unknown_message_returns_none(self):
-        assert parse_amaru_peer_action(_line("tip.adopt", block_height=1)) is None
+        assert parse_amaru_peer_action(_line("something.else", block_height=1)) is None
+
+    def test_handshake_maps_n2n_options(self):
+        action = parse_amaru_peer_action(
+            _line(
+                "handshake_completed",
+                peer="1.2.3.4:3001",
+                conn_id=7,
+                role="initiator",
+                n2n_version=15,
+                initiator_only_diffusion_mode=False,
+                peer_sharing="Enabled",
+            )
+        )
+        assert action is not None
+        assert action.n2n_version == 15
+        assert action.diffusion_mode == "initiator-and-responder"
+        assert action.peer_sharing == "Enabled"
+        assert action.we_dialed_hint is True
+
+
+class TestAmaruBlocksample:
+    def test_fixture_builds_complete_sample(self, default_settings):
+        lines = json.loads((_TESTDATA / "amaru" / "blocksample_86202e50.json").read_text())
+        assert len(lines) == 6
+        settings = default_settings.model_copy(
+            update={"local_addr": "0.0.0.0", "local_port": 3000}
+        )
+        group = None
+        for raw in lines:
+            events = parse_amaru_block_events(raw, local_addr="0.0.0.0", local_port=3000)
+            assert events is not None
+            for event in events:
+                if group is None:
+                    group = BlockSampleGroup(block_hash=event.block_hash, settings=settings)
+                group.add_event(event)
+
+        assert group is not None
+        assert group.is_complete()
+        assert group.block_hash.startswith("86202e50")
+        assert group.block_number == 14238750
+        assert group.slot == 203886857
+        assert group.block_size == 1484
+        assert group.header_announcer_ips == [
+            "5.9.63.216",
+            "212.83.43.88",
+            "176.9.51.254",
+        ]
+        assert group.block_completed.remote_addr == "212.83.43.88"
+        assert group.block_completed.remote_port == 3001
+        assert group.block_requested.remote_addr == "212.83.43.88"
+        sample = group.get_sample()
+        assert sample.header_delta >= 0
+        assert sample.block_request_delta >= 0
+        assert sample.block_response_delta >= 0
+        assert sample.block_adopt_delta >= 0
+        assert group.is_ok()
+
+    def test_tip_adopt_fork_marks_switched(self):
+        fork_hashes: set[str] = set()
+        tip = parse_amaru_block_events(
+            _line(
+                "tip.adopt",
+                target="amaru::consensus",
+                header_hash="abc123",
+                slot=1,
+                block_height=1,
+                adopt_kind="fork_switch",
+            ),
+            fork_hashes=fork_hashes,
+        )
+        assert tip == []
+        assert "abc123" in fork_hashes
+        events = parse_amaru_block_events(
+            _line(
+                "block.adopted",
+                target="amaru::blockperf",
+                header_hash="abc123",
+                slot=1,
+                block_height=1,
+                peer="1.2.3.4:3001",
+            ),
+            fork_hashes=fork_hashes,
+        )
+        assert len(events) == 1
+        assert events[0].__class__.__name__ == "SwitchedToAForkEvent"
 
 
 class TestAmaruPeerBridge:
@@ -245,17 +342,47 @@ async def test_handler_routes_amaru_auto(default_settings):
     )
     assert api.submit_peer_report.await_count >= 1
 
+    # tip.adopt is recognized (fork_kind side effect); unknown noise still raises
+    await handler.handle_message(
+        {
+            "timestamp": "2026-09-22T12:10:24.564865Z",
+            "level": "INFO",
+            "target": "amaru::consensus",
+            "fields": {
+                "message": "tip.adopt",
+                "block_height": 1,
+                "header_hash": "abc",
+                "slot": 1,
+                "adopt_kind": "roll_forward",
+            },
+        }
+    )
+
     with pytest.raises(UnknowEventNameSpaceError):
         await handler.handle_message(
             {
                 "timestamp": "2026-09-22T12:10:24.564865Z",
                 "level": "INFO",
                 "target": "amaru::consensus",
-                "fields": {
-                    "message": "tip.adopt",
-                    "block_height": 1,
-                    "header_hash": "abc",
-                    "slot": 1,
-                },
+                "fields": {"message": "perf.header.lifecycle", "header_hash": "abc"},
             }
         )
+
+
+@pytest.mark.asyncio
+async def test_handler_amaru_blocksample_fixture(default_settings):
+    from openblockperf.handler import EventHandler
+
+    settings = default_settings.model_copy(
+        update={"node_kind": "amaru", "local_port": 3000}
+    )
+    api = MagicMock()
+    api.submit_peer_report = AsyncMock()
+    handler = EventHandler({}, {}, api, settings)
+    lines = json.loads((_TESTDATA / "amaru" / "blocksample_86202e50.json").read_text())
+    for raw in lines:
+        await handler.handle_message(raw)
+    hash_ = lines[0]["fields"]["header_hash"]
+    group = handler.block_sample_groups[hash_]
+    assert group.is_complete()
+    assert group.is_ok()

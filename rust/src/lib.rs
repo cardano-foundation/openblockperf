@@ -3,6 +3,7 @@
 //! Python under `src/openblockperf/` remains the production source of truth
 //! until the parity gate in `docs/rust-parity.md` passes.
 
+pub mod amaru;
 pub mod apiclient;
 pub mod app;
 pub mod blocksample;

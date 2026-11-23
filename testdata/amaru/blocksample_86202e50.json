@@ -1,0 +1,116 @@
+[
+  {
+    "timestamp": "2026-11-23T16:59:08.043784Z",
+    "level": "DEBUG",
+    "fields": {
+      "block_height": 14238750,
+      "header_hash": "86202e50ca95297d75a867b33f4ae20cd1fbf7d72dc068e3374036536aef9605",
+      "message": "header.announced",
+      "peer": "5.9.63.216:9630",
+      "rank": 1,
+      "slot": 203886857,
+      "slot_latency_ms": 39
+    },
+    "target": "amaru::blockperf",
+    "span": {
+      "name": "perf.header.forward",
+      "target": "amaru::network"
+    },
+    "parents": []
+  },
+  {
+    "timestamp": "2026-11-23T16:59:08.044965Z",
+    "level": "DEBUG",
+    "fields": {
+      "block_height": 14238750,
+      "header_hash": "86202e50ca95297d75a867b33f4ae20cd1fbf7d72dc068e3374036536aef9605",
+      "message": "header.announced",
+      "peer": "212.83.43.88:3001",
+      "rank": 2,
+      "slot": 203886857,
+      "slot_latency_ms": 44
+    },
+    "target": "amaru::blockperf",
+    "span": {
+      "name": "perf.header.forward",
+      "target": "amaru::network"
+    },
+    "parents": []
+  },
+  {
+    "timestamp": "2026-11-23T16:59:08.046189Z",
+    "level": "DEBUG",
+    "fields": {
+      "block_height": 14238750,
+      "header_hash": "86202e50ca95297d75a867b33f4ae20cd1fbf7d72dc068e3374036536aef9605",
+      "message": "block.requested",
+      "peers": "5.9.63.216:9630,212.83.43.88:3001",
+      "slot": 203886857,
+      "slot_latency_ms": 45
+    },
+    "target": "amaru::blockperf",
+    "span": {
+      "name": "perf.header.forward",
+      "target": "amaru::network"
+    },
+    "parents": []
+  },
+  {
+    "timestamp": "2026-11-23T16:59:08.059073Z",
+    "level": "DEBUG",
+    "fields": {
+      "block_height": 14238750,
+      "header_hash": "86202e50ca95297d75a867b33f4ae20cd1fbf7d72dc068e3374036536aef9605",
+      "message": "header.announced",
+      "peer": "176.9.51.254:3333",
+      "rank": 3,
+      "slot": 203886857,
+      "slot_latency_ms": 58
+    },
+    "target": "amaru::blockperf",
+    "span": {
+      "name": "perf.header.forward",
+      "target": "amaru::network"
+    },
+    "parents": []
+  },
+  {
+    "timestamp": "2026-11-23T16:59:08.061201Z",
+    "level": "DEBUG",
+    "fields": {
+      "block_height": 14238750,
+      "fetch_latency_ms": 15,
+      "header_hash": "86202e50ca95297d75a867b33f4ae20cd1fbf7d72dc068e3374036536aef9605",
+      "message": "block.received",
+      "peer": "212.83.43.88:3001",
+      "rank": 1,
+      "size": 1484,
+      "slot": 203886857,
+      "slot_latency_ms": 61
+    },
+    "target": "amaru::blockperf",
+    "span": {
+      "name": "perf.header.forward",
+      "target": "amaru::network"
+    },
+    "parents": []
+  },
+  {
+    "timestamp": "2026-11-23T16:59:08.062623Z",
+    "level": "DEBUG",
+    "fields": {
+      "block_height": 14238750,
+      "header_hash": "86202e50ca95297d75a867b33f4ae20cd1fbf7d72dc068e3374036536aef9605",
+      "message": "block.adopted",
+      "peer": "212.83.43.88:3001",
+      "slot": 203886857,
+      "slot_latency_ms": 62
+    },
+    "target": "amaru::blockperf",
+    "span": {
+      "name": "perf.header.forward",
+      "target": "amaru::network"
+    },
+    "parents": []
+  }
+]

@@ -1,5 +1,6 @@
 //! Long-running service orchestration (TaskGroup equivalent).
 
+use crate::amaru::{is_amaru_message, parse_amaru_events};
 use crate::apiclient::ApiClient;
 use crate::blocksample::BlockSampleGroup;
 use crate::config::AppSettings;
@@ -9,7 +10,7 @@ use crate::logreader::{make_log_reader, NodeLogReader};
 use crate::peer_tracker::PeerTracker;
 use anyhow::Result;
 use futures::StreamExt;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 use tokio::time::{interval, Duration};
@@ -126,19 +127,48 @@ async fn process_events(
     reader.connect().await?;
     info!("log reader connected");
     let mut stream = reader.read_messages();
+    let mut amaru_fork_hashes: HashSet<String> = HashSet::new();
     while let Some(item) = stream.next().await {
         let raw = item?;
         if !*synced.read().await {
             continue;
         }
-        let parsed = match parse_event(&raw) {
-            Ok(p) => p,
-            Err(EventError::UnknownNamespace(_)) => continue,
-            Err(e) => {
-                warn!(error = %e, "invalid event");
-                continue;
+
+        let kind = settings.node_kind.as_str();
+        let amaru = is_amaru_message(&raw);
+        if kind == "haskell" && amaru {
+            continue;
+        }
+        if kind == "amaru" && !amaru {
+            continue;
+        }
+
+        let batch: Vec<ParsedEvent> = if kind == "amaru" || (kind == "auto" && amaru) {
+            match parse_amaru_events(
+                &raw,
+                &settings.local_addr,
+                settings.local_port as i32,
+                &mut amaru_fork_hashes,
+            ) {
+                Ok(Some(events)) => events,
+                Ok(None) => continue,
+                Err(e) => {
+                    warn!(error = %e, "invalid amaru event");
+                    continue;
+                }
+            }
+        } else {
+            match parse_event(&raw) {
+                Ok(p) => vec![p],
+                Err(EventError::UnknownNamespace(_)) => continue,
+                Err(e) => {
+                    warn!(error = %e, "invalid event");
+                    continue;
+                }
             }
         };
+
+        for parsed in batch {
         match parsed {
             ParsedEvent::DownloadedHeader(ref e) => {
                 let hash = e.block_hash.clone();
@@ -211,6 +241,7 @@ async fn process_events(
                 pending_reports.lock().await.extend(reports);
             }
             ParsedEvent::Ignored => {}
+        }
         }
     }
     drop(stream);

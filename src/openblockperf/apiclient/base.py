@@ -236,14 +236,21 @@ class BlockperfApiBase:
         response: httpx.Response | None,
         response_model: type[T] | None = None,
     ) -> T | Mapping[str, Any]:
-        """Parse response JSON into Pydantic model or dict."""
+        """Parse response JSON into Pydantic model or dict.
+
+        Never treat a JSON null body as a successful typed response. Callers
+        that pass response_model must get a validated model or ApiError.
+        """
         if not response:
+            if response_model is not None:
+                raise ApiError("API returned empty response")
             return {}
         data = response.json()
-        # Parse data into response_model only if we have both
-        if response_model and data:
+        if response_model is not None:
+            if data is None:
+                raise ApiError("API returned null response body")
             return response_model.model_validate(data)
-        return data
+        return data if data is not None else {}
 
     # To all http methods provide an endpoint and optonaly a response mode.
     # The response will be validated against that model if present.

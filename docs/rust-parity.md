@@ -43,7 +43,8 @@ replace vs dual.
 These need a real relay and staging API access. Not runnable from CI alone.
 
 - [ ] Haskell node ingest on a real relay (journald or tracer file)
-- [ ] Amaru node ingest on a real relay
+- [x] Amaru blocksample parse against `testdata/amaru/` (unit)
+- [ ] Amaru node ingest on a real relay (journald + `amaru::blockperf=debug`)
 - [ ] `register-ip` against staging (Python until Rust grows the command)
 - [ ] `register-calidus` against staging (`rust` binary: `blockperf register-calidus`)
 - [ ] Discovery SRV failover smoke
