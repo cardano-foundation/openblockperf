@@ -32,24 +32,7 @@ impl Blockperf {
     ///
     /// One-shot work such as clientinfo must not tear down the collector.
     pub async fn start(self) -> Result<()> {
-        let settings = Arc::new(self.settings);
-        let api = Arc::new(Mutex::new(ApiClient::new((*settings).clone(), true).await?));
-        let tracker = Arc::new(Mutex::new(PeerTracker::new(
-            HashMap::new(),
-            settings.peer_event_stable_seconds,
-            settings.peer_signal_ttl_seconds,
-        )));
-        let groups: Arc<Mutex<HashMap<String, BlockSampleGroup>>> =
-            Arc::new(Mutex::new(HashMap::new()));
-        let synced = Arc::new(RwLock::new(!settings.sync_check_enabled));
-        let synced_notify = Arc::new(Notify::new());
-        if !settings.sync_check_enabled {
-            synced_notify.notify_waiters();
-        }
-        let pending_reports: Arc<Mutex<Vec<crate::peer_tracker::PeerReport>>> =
-            Arc::new(Mutex::new(Vec::new()));
         let cancel = CancellationToken::new();
-
         // Graceful shutdown on Ctrl-C / SIGTERM (Unix).
         {
             let cancel = cancel.clone();
@@ -85,6 +68,27 @@ impl Blockperf {
                 cancel.cancel();
             });
         }
+        self.start_with_cancel(cancel).await
+    }
+
+    /// Same as [`Self::start`] but with an injectable cancellation token (tests).
+    pub async fn start_with_cancel(self, cancel: CancellationToken) -> Result<()> {
+        let settings = Arc::new(self.settings);
+        let api = Arc::new(Mutex::new(ApiClient::new((*settings).clone(), true).await?));
+        let tracker = Arc::new(Mutex::new(PeerTracker::new(
+            HashMap::new(),
+            settings.peer_event_stable_seconds,
+            settings.peer_signal_ttl_seconds,
+        )));
+        let groups: Arc<Mutex<HashMap<String, BlockSampleGroup>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let synced = Arc::new(RwLock::new(!settings.sync_check_enabled));
+        let synced_notify = Arc::new(Notify::new());
+        if !settings.sync_check_enabled {
+            synced_notify.notify_waiters();
+        }
+        let pending_reports: Arc<Mutex<Vec<crate::peer_tracker::PeerReport>>> =
+            Arc::new(Mutex::new(Vec::new()));
 
         let mut set = tokio::task::JoinSet::new();
 
@@ -294,28 +298,51 @@ async fn process_events(
     pending_reports: Arc<Mutex<Vec<crate::peer_tracker::PeerReport>>>,
     cancel: CancellationToken,
 ) -> Result<()> {
-    let mut reader: Box<dyn NodeLogReader> = make_log_reader(
-        settings.tracer_log_file.as_deref(),
-        &settings.node_unit_name,
-    );
-    reader.connect().await?;
-    info!("log reader connected");
-    let mut stream = reader.read_messages();
     let mut amaru_bridge =
         AmaruPeerBridge::new(settings.local_addr.clone(), settings.local_port as i32);
+    // Reconnect when journal/file stream ends (e.g. journalctl exit), until cancel.
     loop {
-        let item = tokio::select! {
-            _ = cancel.cancelled() => {
-                drop(stream);
-                reader.close().await?;
-                return Ok(());
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
+        let mut reader: Box<dyn NodeLogReader> = make_log_reader(
+            settings.tracer_log_file.as_deref(),
+            &settings.node_unit_name,
+        );
+        match reader.connect().await {
+            Ok(()) => info!("log reader connected"),
+            Err(e) => {
+                warn!(error = %e, "log reader connect failed; retrying");
+                tokio::select! {
+                    _ = cancel.cancelled() => return Ok(()),
+                    _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                }
+                continue;
             }
-            item = stream.next() => item,
-        };
-        let Some(item) = item else {
-            break;
-        };
-        let raw = item?;
+        }
+        let mut stream = reader.read_messages();
+        let stream_ended;
+        loop {
+            let item = tokio::select! {
+                _ = cancel.cancelled() => {
+                    drop(stream);
+                    let _ = reader.close().await;
+                    return Ok(());
+                }
+                item = stream.next() => item,
+            };
+            let Some(item) = item else {
+                stream_ended = true;
+                break;
+            };
+            let raw = match item {
+                Ok(v) => v,
+                Err(e) => {
+                    warn!(error = %e, "log read error; reconnecting");
+                    stream_ended = true;
+                    break;
+                }
+            };
         if !*synced.read().await {
             continue;
         }
@@ -469,10 +496,19 @@ async fn process_events(
                 ParsedEvent::Ignored => {}
             }
         }
-    }
-    drop(stream);
-    reader.close().await?;
-    Ok(())
+        } // end inner read loop
+
+        drop(stream);
+        let _ = reader.close().await;
+        if !stream_ended || cancel.is_cancelled() {
+            return Ok(());
+        }
+        warn!("log stream ended; reconnecting in 2s");
+        tokio::select! {
+            _ = cancel.cancelled() => return Ok(()),
+            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+        }
+    } // end reconnect loop
 }
 
 async fn send_block_samples(

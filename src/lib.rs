@@ -11,6 +11,8 @@ pub mod config;
 pub mod discovery;
 pub mod ekg;
 pub mod events;
+#[cfg(test)]
+pub mod integration;
 pub mod ip_obfuscate;
 pub mod logreader;
 pub mod peer;

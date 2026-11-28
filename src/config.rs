@@ -71,6 +71,8 @@ pub struct AppSettings {
     pub peer_event_stable_seconds: u64,
     pub peer_signal_ttl_seconds: u64,
     pub peer_prune_idle_seconds: u64,
+    pub peer_traceroute_enabled: bool,
+    pub peer_count_stats_interval: u64,
     pub block_sample_check_interval: u64,
     pub min_age: u64,
     pub node_name: String,
@@ -101,6 +103,8 @@ impl Default for AppSettings {
             peer_event_stable_seconds: 15,
             peer_signal_ttl_seconds: 1800,
             peer_prune_idle_seconds: 600,
+            peer_traceroute_enabled: false,
+            peer_count_stats_interval: 5,
             block_sample_check_interval: 2,
             min_age: 10,
             node_name: hostname::get()
@@ -165,15 +169,83 @@ pub struct CliOverrides {
     pub node_kind: Option<String>,
 }
 
-/// Load settings: defaults, then optional file, then overrides (env/CLI).
+/// Load settings: defaults, then optional file, then env extras, then CLI overrides.
+///
+/// Clap also maps a subset of `OPENBLOCKPERF_*` into `CliOverrides`. Additional
+/// env keys (EKG, sync, ports, …) are applied here so file values lose to env.
 pub fn load_settings(config_path: Option<&Path>, overrides: CliOverrides) -> Result<AppSettings> {
     let mut settings = AppSettings::default();
     if let Some(path) = config_path {
         apply_config_file(&mut settings, path)?;
     }
+    apply_env_extras(&mut settings)?;
     apply_overrides(&mut settings, overrides)?;
     settings.validate()?;
     Ok(settings)
+}
+
+fn apply_env_extras(settings: &mut AppSettings) -> Result<()> {
+    if let Ok(v) = std::env::var("OPENBLOCKPERF_EKG_URL") {
+        if !v.is_empty() {
+            settings.ekg_url = v;
+        }
+    }
+    if let Ok(v) = std::env::var("OPENBLOCKPERF_SYNC_CHECK_ENABLED") {
+        settings.sync_check_enabled = parse_env_bool(&v, "OPENBLOCKPERF_SYNC_CHECK_ENABLED")?;
+    }
+    if let Ok(v) = std::env::var("OPENBLOCKPERF_SYNC_CHECK_INTERVAL") {
+        settings.sync_check_interval = parse_env_u64(&v, "OPENBLOCKPERF_SYNC_CHECK_INTERVAL")?;
+    }
+    if let Ok(v) = std::env::var("OPENBLOCKPERF_SYNC_CHECK_THRESHOLD") {
+        settings.sync_check_threshold = v.parse().map_err(|_| {
+            anyhow!("OPENBLOCKPERF_SYNC_CHECK_THRESHOLD must be a number, got {v:?}")
+        })?;
+    }
+    if let Ok(v) = std::env::var("OPENBLOCKPERF_LOCAL_PORT") {
+        let n = parse_env_u64(&v, "OPENBLOCKPERF_LOCAL_PORT")?;
+        if n == 0 || n > 65535 {
+            bail!("OPENBLOCKPERF_LOCAL_PORT must be 1..=65535, got {n}");
+        }
+        settings.local_port = n as u16;
+    }
+    if let Ok(v) = std::env::var("OPENBLOCKPERF_LOCAL_ADDR") {
+        if !v.is_empty() {
+            settings.local_addr = v;
+        }
+    }
+    if let Ok(v) = std::env::var("OPENBLOCKPERF_NODE_NAME") {
+        if !v.is_empty() {
+            settings.node_name = v;
+        }
+    }
+    if let Ok(v) = std::env::var("OPENBLOCKPERF_API_SRV") {
+        if !v.is_empty() {
+            settings.api_srv = v;
+        }
+    }
+    if let Ok(v) = std::env::var("OPENBLOCKPERF_OBFUSCATE_IPS") {
+        // Comma-separated allowlist.
+        settings.obfuscate_ips = v
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
+    Ok(())
+}
+
+fn parse_env_bool(raw: &str, name: &str) -> Result<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        _ => bail!("{name} must be true/false, got {raw:?}"),
+    }
+}
+
+fn parse_env_u64(raw: &str, name: &str) -> Result<u64> {
+    raw.trim()
+        .parse()
+        .map_err(|_| anyhow!("{name} must be a non-negative integer, got {raw:?}"))
 }
 
 fn apply_overrides(settings: &mut AppSettings, o: CliOverrides) -> Result<()> {
@@ -308,6 +380,12 @@ fn merge_config_value(settings: &mut AppSettings, value: &serde_json::Value) -> 
     if let Some(v) = obj.get("peer_prune_idle_seconds") {
         settings.peer_prune_idle_seconds = require_u64(v, "peer_prune_idle_seconds")?;
     }
+    if let Some(v) = obj.get("peer_traceroute_enabled") {
+        settings.peer_traceroute_enabled = require_bool(v, "peer_traceroute_enabled")?;
+    }
+    if let Some(v) = obj.get("peer_count_stats_interval") {
+        settings.peer_count_stats_interval = require_u64(v, "peer_count_stats_interval")?;
+    }
     if let Some(v) = obj.get("block_sample_check_interval") {
         settings.block_sample_check_interval = require_u64(v, "block_sample_check_interval")?;
     }
@@ -385,9 +463,33 @@ fn require_string_list(v: &serde_json::Value, field: &str) -> Result<Vec<String>
 mod tests {
     use super::*;
     use std::io::Write;
+    use std::sync::{Mutex, OnceLock};
+
+    fn env_lock() -> &'static Mutex<()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+    }
+
+    fn clear_test_env() {
+        for k in [
+            "OPENBLOCKPERF_EKG_URL",
+            "OPENBLOCKPERF_SYNC_CHECK_ENABLED",
+            "OPENBLOCKPERF_SYNC_CHECK_INTERVAL",
+            "OPENBLOCKPERF_SYNC_CHECK_THRESHOLD",
+            "OPENBLOCKPERF_LOCAL_PORT",
+            "OPENBLOCKPERF_LOCAL_ADDR",
+            "OPENBLOCKPERF_NODE_NAME",
+            "OPENBLOCKPERF_API_SRV",
+            "OPENBLOCKPERF_OBFUSCATE_IPS",
+        ] {
+            std::env::remove_var(k);
+        }
+    }
 
     #[test]
     fn file_then_cli_precedence() {
+        let _guard = env_lock().lock().unwrap();
+        clear_test_env();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         let mut f = std::fs::File::create(&path).unwrap();
@@ -448,5 +550,59 @@ mod tests {
         std::fs::write(&path, r#"{"network":"testnet"}"#).unwrap();
         let err = load_settings(Some(&path), CliOverrides::default()).unwrap_err();
         assert!(err.to_string().contains("network"));
+    }
+
+    #[test]
+    fn installer_haskell_golden_loads() {
+        let _guard = env_lock().lock().unwrap();
+        clear_test_env();
+        let path = crate::testdata_dir().join("config/installer_haskell.json");
+        let settings = load_settings(Some(&path), CliOverrides::default()).unwrap();
+        assert_eq!(settings.network, Network::Preprod);
+        assert_eq!(settings.local_port, 3001);
+        assert!(settings.sync_check_enabled);
+        assert_eq!(settings.node_kind, "auto"); // absent in Haskell template
+        assert!(settings.tracer_log_file.is_none());
+        assert!(settings.obfuscate_ips.is_empty());
+        assert!(!settings.peer_traceroute_enabled);
+        assert_eq!(settings.peer_count_stats_interval, 5);
+        assert!(!settings.local_metrics_enabled);
+        assert_eq!(settings.local_metrics_host, "127.0.0.1");
+        assert_eq!(settings.api_key.as_deref(), Some("test-api-key"));
+    }
+
+    #[test]
+    fn installer_amaru_golden_loads() {
+        let _guard = env_lock().lock().unwrap();
+        clear_test_env();
+        let path = crate::testdata_dir().join("config/installer_amaru.json");
+        let settings = load_settings(Some(&path), CliOverrides::default()).unwrap();
+        assert_eq!(settings.network, Network::Preview);
+        assert_eq!(settings.local_port, 3000);
+        assert!(!settings.sync_check_enabled);
+        assert_eq!(settings.node_kind, "amaru");
+        assert_eq!(settings.node_unit_name, "amaru.service");
+        assert_eq!(settings.peer_count_stats_interval, 5);
+    }
+
+    #[test]
+    fn env_overrides_file_for_ekg_and_sync() {
+        let _guard = env_lock().lock().unwrap();
+        clear_test_env();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(
+            &path,
+            r#"{"ekg_url":"http://from-file:1/metrics","sync_check_enabled":true,"local_port":3001}"#,
+        )
+        .unwrap();
+        std::env::set_var("OPENBLOCKPERF_EKG_URL", "http://from-env:9/metrics");
+        std::env::set_var("OPENBLOCKPERF_SYNC_CHECK_ENABLED", "false");
+        std::env::set_var("OPENBLOCKPERF_LOCAL_PORT", "3999");
+        let settings = load_settings(Some(&path), CliOverrides::default()).unwrap();
+        clear_test_env();
+        assert_eq!(settings.ekg_url, "http://from-env:9/metrics");
+        assert!(!settings.sync_check_enabled);
+        assert_eq!(settings.local_port, 3999);
     }
 }

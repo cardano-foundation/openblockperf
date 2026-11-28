@@ -1224,4 +1224,42 @@ mod tests {
             ("203.0.113.10".into(), 9630)
         );
     }
+
+    #[test]
+    fn tip_adopt_fork_marks_switched() {
+        let mut forks = HashSet::new();
+        let tip = serde_json::json!({
+            "timestamp": "2026-01-01T00:00:00.000000Z",
+            "level": "INFO",
+            "fields": {
+                "message": "tip.adopt",
+                "header_hash": "deadbeefcafe",
+                "adopt_kind": "fork_switch",
+                "slot": 1
+            },
+            "target": "amaru::consensus"
+        });
+        let _ = parse_amaru_events(&tip, "0.0.0.0", 3000, &mut forks)
+            .unwrap()
+            .unwrap();
+        assert!(forks.contains("deadbeefcafe"));
+
+        let adopt = serde_json::json!({
+            "timestamp": "2026-01-01T00:00:01.000000Z",
+            "level": "DEBUG",
+            "fields": {
+                "message": "block.adopted",
+                "header_hash": "deadbeefcafe",
+                "slot": 1
+            },
+            "target": "amaru::blockperf"
+        });
+        let events = parse_amaru_events(&adopt, "0.0.0.0", 3000, &mut forks)
+            .unwrap()
+            .unwrap();
+        match &events[0] {
+            ParsedEvent::ChainAdopt(e) => assert!(e.switched_fork),
+            other => panic!("expected ChainAdopt, got {other:?}"),
+        }
+    }
 }
