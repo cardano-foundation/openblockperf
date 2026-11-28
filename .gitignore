@@ -5,7 +5,8 @@ __pycache__/
 *.egg-info
 
 # Rust
-rust/target/
+/target/
+archive/python/.venv/
 
 # Environment variables
 .envrc
@@ -33,3 +34,6 @@ logs*
 .python-version
 build/*
 input/*
+
+# Local operator helpers (e.g. commit.sh); not part of the published tree
+/scripts/

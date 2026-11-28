@@ -171,7 +171,12 @@ pub fn submit_port(port: i32) -> i32 {
     }
 }
 
-pub fn connection_key(local_addr: &str, local_port: i32, remote_addr: &str, remote_port: i32) -> String {
+pub fn connection_key(
+    local_addr: &str,
+    local_port: i32,
+    remote_addr: &str,
+    remote_port: i32,
+) -> String {
     format!("{local_addr}|{local_port}|{remote_addr}|{remote_port}")
 }
 

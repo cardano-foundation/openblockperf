@@ -1,8 +1,8 @@
 [package]
 name = "openblockperf"
-version = "0.0.1"
+version = "0.1.0"
 edition = "2021"
-description = "Experimental Rust OpenBlockperf client (explore-first; Python remains production)"
+description = "OpenBlockPerf client: Cardano relay telemetry collector"
 license = "Apache-2.0"
 publish = false
 
@@ -31,7 +31,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
 ciborium = "0.2"
+serde_yaml = "0.9.34"
+tokio-util = { version = "0.7.20", features = ["rt"] }
 
 [dev-dependencies]
 tempfile = "3"
 tokio-test = "0.4"
+wiremock = "0.6.5"

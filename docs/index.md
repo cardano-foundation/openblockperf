@@ -20,8 +20,9 @@ can be categorize into three main parts.
 
 - Haskell baseline (namespaces for blocksamples, peering, restarts):
   [haskell-log-parsing.md](haskell-log-parsing.md)
-- Amaru mapping (peer events first; blocksamples not ready yet):
+- Amaru mapping (blockperf four steps + peer sessions):
   [amaru-log-parsing.md](amaru-log-parsing.md)
+- Python→Rust upgrade: [upgrade-rust.md](upgrade-rust.md)
 - Amaru oBPF signal catalogue (for node team / journal):
   [obpf-amaru-signals.md](obpf-amaru-signals.md)
 

@@ -3,9 +3,9 @@
 # OpenBlockperf
 *- A cli tool and systemd service to capture and share network metrics from a cardano relay node.*
 
-> **Rust explore:** an experimental in-repo port lives under [`rust/`](rust/).
-> Python on PyPI remains the production client. See
-> [`docs/rust-parity.md`](docs/rust-parity.md) for status and the parity gate.
+> **Production client:** Rust binary `blockperf` (crate at the repository root).
+> Python under [`archive/python/`](archive/python/) is historical reference only.
+> Upgrade guide: [`docs/upgrade-rust.md`](docs/upgrade-rust.md).
 
 The OpenBlockperf Client is a cli tool that collects various data points from
 a local Cardano relay node, run by a stake pool operator. If you are setting up or
@@ -34,10 +34,14 @@ Install OpenBlockperf with the installer script below, or alternatively
 - See [OpenBlockPerf Client Overview](docs/blockperf-client.md) for a high-level explanation of what the client does and why the shared telemetry matters.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/cardano-foundation/openblockperf/main/blockperf-install.sh -o blockperf-install.sh
+curl -fsSL https://raw.githubusercontent.com/cardano-foundation/openblockperf/v0.1.0/blockperf-install.sh -o blockperf-install.sh
 chmod +x blockperf-install.sh
 sudo ./blockperf-install.sh
 ```
+
+Prefer a pinned release tag once maintainers publish `v0.1.0`. Until then,
+build locally with `cargo build --release --locked` and install with
+`LOCAL_BINARY=./target/release/blockperf`.
 
 ### interactive
 
@@ -50,7 +54,7 @@ OpenBlockPerf installer overview
   1) Check/install prerequisites (Debian/Ubuntu and RHEL-family)
   2) Resolve service user/group, node name, and cardano-node unit/config
   3) Resolve network and API-key strategy
-  4) Install venv/package, write config+unit+wrapper, enable service
+  4) Install release binary, write config+unit+wrapper, enable service
   5) Print summary and next steps
 
 Continue? [y/N]: y

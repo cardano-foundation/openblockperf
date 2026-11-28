@@ -1,9 +1,7 @@
 //! Connection-session tracking (port of Python peer_tracker.py).
 
 use crate::events::{PeerEvent, PeerEventChangeType};
-use crate::peer::{
-    connection_key, submit_port, CloseReason, EventRole, PeerDirection, PeerState,
-};
+use crate::peer::{connection_key, submit_port, CloseReason, EventRole, PeerDirection, PeerState};
 use chrono::{DateTime, Duration, Utc};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -125,11 +123,7 @@ pub struct PeerTracker {
 }
 
 impl PeerTracker {
-    pub fn new(
-        peers: HashMap<String, Peer>,
-        stable_seconds: u64,
-        signal_ttl_seconds: u64,
-    ) -> Self {
+    pub fn new(peers: HashMap<String, Peer>, stable_seconds: u64, signal_ttl_seconds: u64) -> Self {
         Self {
             peers,
             stable_seconds,
@@ -184,7 +178,14 @@ impl PeerTracker {
             return vec![];
         }
 
-        let mut session = self.new_session(local_addr, local_port, remote_addr, remote_port, at, Some(ns));
+        let mut session = self.new_session(
+            local_addr,
+            local_port,
+            remote_addr,
+            remote_port,
+            at,
+            Some(ns),
+        );
         session.n2n_version = n2n_version;
         session.diffusion_mode = diffusion_mode;
         session.peer_sharing = peer_sharing;
@@ -295,6 +296,104 @@ impl PeerTracker {
     }
 
     /// Refresh last_signal on open sessions for this IP (header/body).
+    /// Set outbound track without a PeerEvent (Amaru local_use mapping).
+    pub fn set_outbound_temperature(
+        &mut self,
+        local_addr: &str,
+        local_port: i32,
+        remote_addr: &str,
+        remote_port: i32,
+        state: PeerState,
+        at: DateTime<Utc>,
+        ns: &str,
+        we_dialed: Option<bool>,
+    ) -> Vec<PeerReport> {
+        let Some(existing) = self.find_open(local_addr, local_port, remote_addr, remote_port)
+        else {
+            return vec![];
+        };
+        let old_key = existing.conn_key();
+        self.rekey_local(&old_key, local_addr, local_port);
+        let Some(mut session) =
+            self.take_open_session(local_addr, local_port, remote_addr, remote_port)
+        else {
+            return vec![];
+        };
+        if we_dialed == Some(true) {
+            session.we_dialed = Some(true);
+        }
+        session.last_ns = Some(ns.to_string());
+        Self::touch_session(&mut session, at);
+
+        let mut reports = Vec::new();
+        let opened_at = session.opened_at;
+        if !session.opened_submitted {
+            reports.push(self.open_report(&mut session, opened_at));
+        }
+
+        if !matches!(state, PeerState::Warm | PeerState::Hot) {
+            self.sync_ip_peer(&session);
+            self.open.insert(session.conn_key(), session);
+            return reports;
+        }
+
+        let old = session.outbound_temperature;
+        session.outbound_temperature = state;
+        if old != state {
+            reports.extend(self.temperature_report(
+                &mut session,
+                PeerDirection::Outbound,
+                old,
+                state,
+                at,
+            ));
+        }
+        self.maybe_mark_useful(&mut session, at);
+        self.sync_ip_peer(&session);
+        self.open.insert(session.conn_key(), session);
+        reports
+    }
+
+    /// Close an open session by connection endpoints (Amaru die lines).
+    pub fn close_connection(
+        &mut self,
+        local_addr: &str,
+        local_port: i32,
+        remote_addr: &str,
+        remote_port: i32,
+        at: DateTime<Utc>,
+        ns: &str,
+        reason: CloseReason,
+        we_dialed: Option<bool>,
+    ) -> Vec<PeerReport> {
+        let Some(existing) = self.find_open(local_addr, local_port, remote_addr, remote_port)
+        else {
+            return vec![];
+        };
+        let old_key = existing.conn_key();
+        self.rekey_local(&old_key, local_addr, local_port);
+        let Some(mut session) =
+            self.take_open_session(local_addr, local_port, remote_addr, remote_port)
+        else {
+            return vec![];
+        };
+        if we_dialed == Some(true) {
+            session.we_dialed = Some(true);
+        }
+        session.last_ns = Some(ns.to_string());
+        self.close_session(&mut session, at, reason)
+    }
+
+    pub(crate) fn find_open(
+        &self,
+        local_addr: &str,
+        local_port: i32,
+        remote_addr: &str,
+        remote_port: i32,
+    ) -> Option<&PeerSession> {
+        self.find_open_ref(local_addr, local_port, remote_addr, remote_port)
+    }
+
     pub fn touch_signal_addr(&mut self, remote_addr: &str, at: DateTime<Utc>) -> bool {
         let mut hit = false;
         for session in self.open.values_mut() {
@@ -351,7 +450,7 @@ impl PeerTracker {
         }
     }
 
-    fn find_open(
+    fn find_open_ref(
         &self,
         local_addr: &str,
         local_port: i32,
@@ -367,6 +466,47 @@ impl PeerTracker {
             .find(|s| s.remote_addr == remote_addr && s.remote_port == remote_port)
     }
 
+    fn take_open_session(
+        &mut self,
+        local_addr: &str,
+        local_port: i32,
+        remote_addr: &str,
+        remote_port: i32,
+    ) -> Option<PeerSession> {
+        let key = connection_key(local_addr, local_port, remote_addr, remote_port);
+        if let Some(session) = self.open.remove(&key) {
+            return Some(session);
+        }
+        let remote_key = self
+            .open
+            .iter()
+            .find(|(_, s)| s.remote_addr == remote_addr && s.remote_port == remote_port)
+            .map(|(k, _)| k.clone());
+        remote_key.and_then(|k| self.open.remove(&k))
+    }
+
+    pub(crate) fn set_we_dialed_if_open(
+        &mut self,
+        local_addr: &str,
+        local_port: i32,
+        remote_addr: &str,
+        remote_port: i32,
+    ) {
+        let Some(existing) = self.find_open_ref(local_addr, local_port, remote_addr, remote_port)
+        else {
+            return;
+        };
+        let old_key = existing.conn_key();
+        self.rekey_local(&old_key, local_addr, local_port);
+        let Some(mut session) =
+            self.take_open_session(local_addr, local_port, remote_addr, remote_port)
+        else {
+            return;
+        };
+        session.we_dialed = Some(true);
+        self.open.insert(session.conn_key(), session);
+    }
+
     fn rekey_local(&mut self, old_key: &str, local_addr: &str, local_port: i32) {
         let Some(mut session) = self.open.remove(old_key) else {
             return;
@@ -375,8 +515,8 @@ impl PeerTracker {
             self.open.insert(old_key.to_string(), session);
             return;
         }
-        let placeholder = matches!(session.local_addr.as_str(), "0.0.0.0" | "::" | "")
-            || session.local_port == 0;
+        let placeholder =
+            matches!(session.local_addr.as_str(), "0.0.0.0" | "::" | "") || session.local_port == 0;
         if !placeholder {
             self.open.insert(old_key.to_string(), session);
             return;
@@ -630,7 +770,8 @@ impl PeerTracker {
         self.open.remove(&key);
         *self.close_counts.entry(reason.as_str()).or_insert(0) += 1;
         self.sync_ip_peer(session);
-        self.closed.insert(session.session_id.clone(), session.clone());
+        self.closed
+            .insert(session.session_id.clone(), session.clone());
         let mut direction = if session.we_dialed == Some(true) {
             PeerDirection::Outbound
         } else {
@@ -751,7 +892,10 @@ impl PeerTracker {
 
     fn sync_ip_peer(&mut self, session: &PeerSession) {
         let key = session.remote_addr.clone();
-        let entry = self.peers.entry(key.clone()).or_insert_with(|| session.as_peer());
+        let entry = self
+            .peers
+            .entry(key.clone())
+            .or_insert_with(|| session.as_peer());
         if entry.first_seen.is_none() || session.opened_at < entry.first_seen.unwrap() {
             entry.first_seen = Some(session.opened_at);
         }
@@ -883,7 +1027,9 @@ mod tests {
             panic!("start");
         };
         let reports = tracker.on_network_start(s.at, &s.ns);
-        assert!(reports.iter().any(|r| r.event_role == EventRole::NodeRestart));
+        assert!(reports
+            .iter()
+            .any(|r| r.event_role == EventRole::NodeRestart));
         assert_eq!(tracker.node_generation, 1);
     }
 }

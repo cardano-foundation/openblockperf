@@ -1,0 +1,3 @@
+# Docs-only dependencies for Read the Docs / MkDocs.
+# Not required on operator hosts running blockperf.
+mkdocs>=1.5

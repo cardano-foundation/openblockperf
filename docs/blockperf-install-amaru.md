@@ -94,7 +94,7 @@ journalctl -fu openblockperf.service
 
 Startup should print `Node Kind: amaru`. Peer lines (`open` /
 `temperature` / `close`) appear when Amaru handshakes and dies. Blocksamples
-are not expected yet (Amaru INFO lacks the four Haskell prop steps).
+require `amaru::blockperf=debug` (Amaru #1683 four steps).
 
 ## Notes
 

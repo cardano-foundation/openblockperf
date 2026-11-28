@@ -143,10 +143,7 @@ impl BlockSampleGroup {
                 })
                 .cloned()
                 .ok_or_else(|| {
-                    BlockSampleError::Event(format!(
-                        "No send fetch found for {}",
-                        event.block_hash
-                    ))
+                    BlockSampleError::Event(format!("No send fetch found for {}", event.block_hash))
                 })?;
             self.block_requested = Some(fetch);
             self.block_completed = Some(event.clone());

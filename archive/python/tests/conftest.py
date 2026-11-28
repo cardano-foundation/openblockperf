@@ -8,8 +8,8 @@ import pytest
 
 from openblockperf.config import AppSettings, Network
 
-# Shared with the Rust spike under rust/. Keep payloads in testdata/.
-_TESTDATA = Path(__file__).resolve().parents[1] / "testdata"
+# Shared fixtures live at the repository root (../../.. from this file).
+_TESTDATA = Path(__file__).resolve().parents[3] / "testdata"
 
 
 def _load_testdata_json(relative: str) -> dict:

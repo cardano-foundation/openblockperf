@@ -33,7 +33,7 @@ Amaru lines are JSON (tracing-subscriber style), not cardano-tracer `ns`:
   "fields": {
     "message": "manager.peer.handshake_completed",
     "conn_id": 0,
-    "peer": "13.41.234.173:3001",
+    "peer": "203.0.113.50:3001",
     "advertisable": false,
     "full_duplex": true,
     "full_duplex_capable": true,
@@ -168,28 +168,25 @@ Replay marker candidate: `"message":"peer_selection.connect_initial"` or
 
 ---
 
-## Gaps vs Haskell peer parser
+## Remaining gaps vs Haskell peer parser
 
-1. No agreed n2n options on the open line.
-2. No structured local connectionId; listen addr only.
-3. Temperature vocabulary is `local_use`, not IG/PeerSelection Warm/Hot.
-4. Outbound `connected` is rare in INFO; open must not depend on it.
-5. Some `conn_id`s die without any HS (failed handshake) – filter those.
-6. Clean shutdown / restart close-all not confirmed in this log yet.
-7. `tip.adopt` has hash/slot/height but **no peer** → cannot fill
-   blocksample deltas or announcer IPs from INFO alone.
+1. Temperature vocabulary is still `local_use`, mapped onto Warm/Hot.
+2. Session keying uses addr:port (not `conn_id` as primary FSM key).
+3. `remote_use` / `disconnecting` are not required for v0 submit.
+4. `tip.adopt` is fork hint only; blocksample deltas come from
+   `amaru::blockperf` DEBUG steps (Amaru #1683), not from tip.adopt alone.
 
 ---
 
-## Implementation (v0, 2026-09-23)
+## Implementation
 
-Code path:
+Production path is the Rust client (`src/amaru.rs`, `AmaruPeerBridge`).
+Archived Python reference: `archive/python/src/openblockperf/amaru.py`.
 
-* `src/openblockperf/amaru.py` – parse `fields.message` → `AmaruPeerBridge`
-* `EventHandler` routes Amaru lines when `node_kind` is `amaru` or `auto`
-  (auto: line has `fields.message` and no `ns`)
-* `PeerTracker.set_outbound_temperature` / `close_connection` used for
-  Amaru temperature / close without inventing Haskell PeerEvents
+* Parse `fields.message` → blocksample events + peer bridge
+* Route when `node_kind` is `amaru` or `auto` (auto: `fields.message`, no `ns`)
+* `PeerTracker.set_outbound_temperature` / `close_connection` for Amaru
+  temperature / close without inventing Haskell PeerEvents
 
 Config:
 
@@ -209,6 +206,24 @@ default `0.0.0.0:3000`. For logfile mode set `node_unit_name` to `""`
 (Amaru lines have no `host` field). EKG sync gate is Haskell-oriented;
 disable until Amaru has an equivalent. JSON journal lines need
 `AMARU_WITH_JSON_TRACES` (or `--with-json-traces`).
+
+## Live / catch-up behaviour
+
+Amaru emits `amaru::blockperf` during catch-up and while live. With
+`sync_check_enabled: false` (installer default) the collector processes lines
+from connect time. There is no Amaru EKG gate in the client today. If the
+client starts after tip, it only sees new lines (`journalctl --since now` or
+file EOF tail).
+
+Required visibility (typical):
+
+```bash
+AMARU_LOG=info,amaru::blockperf=debug
+```
+
+Keep peer/session targets at least at INFO so handshake / `local_use` / die
+lines remain. Fixture revision tested in-repo: Amaru #1683 blockperf DEBUG
+shape (see `testdata/amaru/`, sanitized peers).
 
 ## Blocksamples (after Amaru #1683)
 

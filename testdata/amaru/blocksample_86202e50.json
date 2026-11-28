@@ -6,7 +6,7 @@
       "block_height": 14238750,
       "header_hash": "86202e50ca95297d75a867b33f4ae20cd1fbf7d72dc068e3374036536aef9605",
       "message": "header.announced",
-      "peer": "5.9.63.216:9630",
+      "peer": "203.0.113.10:9630",
       "rank": 1,
       "slot": 203886857,
       "slot_latency_ms": 39
@@ -25,7 +25,7 @@
       "block_height": 14238750,
       "header_hash": "86202e50ca95297d75a867b33f4ae20cd1fbf7d72dc068e3374036536aef9605",
       "message": "header.announced",
-      "peer": "212.83.43.88:3001",
+      "peer": "203.0.113.20:3001",
       "rank": 2,
       "slot": 203886857,
       "slot_latency_ms": 44
@@ -44,7 +44,7 @@
       "block_height": 14238750,
       "header_hash": "86202e50ca95297d75a867b33f4ae20cd1fbf7d72dc068e3374036536aef9605",
       "message": "block.requested",
-      "peers": "5.9.63.216:9630,212.83.43.88:3001",
+      "peers": "203.0.113.10:9630,203.0.113.20:3001",
       "slot": 203886857,
       "slot_latency_ms": 45
     },
@@ -62,7 +62,7 @@
       "block_height": 14238750,
       "header_hash": "86202e50ca95297d75a867b33f4ae20cd1fbf7d72dc068e3374036536aef9605",
       "message": "header.announced",
-      "peer": "176.9.51.254:3333",
+      "peer": "198.51.100.30:3333",
       "rank": 3,
       "slot": 203886857,
       "slot_latency_ms": 58
@@ -82,7 +82,7 @@
       "fetch_latency_ms": 15,
       "header_hash": "86202e50ca95297d75a867b33f4ae20cd1fbf7d72dc068e3374036536aef9605",
       "message": "block.received",
-      "peer": "212.83.43.88:3001",
+      "peer": "203.0.113.20:3001",
       "rank": 1,
       "size": 1484,
       "slot": 203886857,
@@ -102,7 +102,7 @@
       "block_height": 14238750,
       "header_hash": "86202e50ca95297d75a867b33f4ae20cd1fbf7d72dc068e3374036536aef9605",
       "message": "block.adopted",
-      "peer": "212.83.43.88:3001",
+      "peer": "203.0.113.20:3001",
       "slot": 203886857,
       "slot_latency_ms": 62
     },

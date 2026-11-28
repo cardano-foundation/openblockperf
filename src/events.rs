@@ -210,7 +210,11 @@ fn structured_endpoints(data: &Value) -> Result<Endpoints, EventError> {
 
 fn json_str(obj: &Value, key: &str) -> Result<String, EventError> {
     obj.get(key)
-        .and_then(|v| v.as_str().map(|s| s.to_string()).or_else(|| v.as_i64().map(|n| n.to_string())))
+        .and_then(|v| {
+            v.as_str()
+                .map(|s| s.to_string())
+                .or_else(|| v.as_i64().map(|n| n.to_string()))
+        })
         .ok_or_else(|| EventError::InvalidData(format!("missing {key}")))
 }
 
@@ -293,14 +297,9 @@ pub fn parse_event(raw: &Value) -> Result<ParsedEvent, EventError> {
                 endpoints,
             }))
         }
-        "ChainDB.AddBlockEvent.AddedToCurrentChain"
-        | "ChainDB.AddBlockEvent.SwitchedToAFork" => {
+        "ChainDB.AddBlockEvent.AddedToCurrentChain" | "ChainDB.AddBlockEvent.SwitchedToAFork" => {
             let newtip = json_str(data, "newtip")?;
-            let block_hash = newtip
-                .split('@')
-                .next()
-                .unwrap_or("")
-                .to_string();
+            let block_hash = newtip.split('@').next().unwrap_or("").to_string();
             Ok(ParsedEvent::ChainAdopt(ChainAdoptEvent {
                 at,
                 switched_fork: ns.contains("SwitchedToAFork"),
@@ -318,20 +317,32 @@ pub fn parse_event(raw: &Value) -> Result<ParsedEvent, EventError> {
                 ns,
                 host,
                 endpoints,
-                n2n_version: handler.get("versionNumber").and_then(|v| v.as_i64()).map(|n| n as i32),
-                diffusion_mode: opts.get("diffusionMode").and_then(|v| v.as_str()).map(str::to_string),
-                peer_sharing: opts.get("peerSharing").and_then(|v| v.as_str()).map(str::to_string),
-                peras_support: opts.get("perasSupport").and_then(|v| v.as_str()).map(str::to_string),
+                n2n_version: handler
+                    .get("versionNumber")
+                    .and_then(|v| v.as_i64())
+                    .map(|n| n as i32),
+                diffusion_mode: opts
+                    .get("diffusionMode")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                peer_sharing: opts
+                    .get("peerSharing")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                peras_support: opts
+                    .get("perasSupport")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
             }))
         }
-        "Net.Server.Remote.Started"
-        | "Net.Server.Local.Started"
-        | "Startup.DiffusionInit" => Ok(ParsedEvent::NetworkLifecycle(NetworkLifecycleEvent {
-            at,
-            ns,
-            host,
-            start: true,
-        })),
+        "Net.Server.Remote.Started" | "Net.Server.Local.Started" | "Startup.DiffusionInit" => {
+            Ok(ParsedEvent::NetworkLifecycle(NetworkLifecycleEvent {
+                at,
+                ns,
+                host,
+                start: true,
+            }))
+        }
         "Net.ConnectionManager.Remote.Shutdown"
         | "Net.Server.Remote.Stopped"
         | "Net.Server.Local.Stopped" => Ok(ParsedEvent::NetworkLifecycle(NetworkLifecycleEvent {
@@ -347,7 +358,12 @@ pub fn parse_event(raw: &Value) -> Result<ParsedEvent, EventError> {
             || ns.starts_with("Net.ConnectionManager.Remote.ConnectionHandler.Error")
             || ns.contains("PeerSelection.Selection.") =>
         {
-            Ok(ParsedEvent::Peer(parse_simple_peer(at, ns.to_string(), host, data)?))
+            Ok(ParsedEvent::Peer(parse_simple_peer(
+                at,
+                ns.to_string(),
+                host,
+                data,
+            )?))
         }
         _ => Err(EventError::UnknownNamespace(ns)),
     }
@@ -489,9 +505,14 @@ fn parse_status_changed(
         .to_ascii_lowercase()
         .replace("__", "");
     // cold_to_warm style
-    let change_str = format!("{}_to_{}", from_state.to_ascii_lowercase(), to_state.to_ascii_lowercase());
-    let change_type = PeerEventChangeType::parse(&change_str)
-        .ok_or_else(|| EventError::InvalidData(format!("bad change {change_str} ({change_key})")))?;
+    let change_str = format!(
+        "{}_to_{}",
+        from_state.to_ascii_lowercase(),
+        to_state.to_ascii_lowercase()
+    );
+    let change_type = PeerEventChangeType::parse(&change_str).ok_or_else(|| {
+        EventError::InvalidData(format!("bad change {change_str} ({change_key})"))
+    })?;
     Ok(PeerEvent {
         at,
         ns,
@@ -539,7 +560,10 @@ mod tests {
         assert_eq!(h.endpoints.remote_addr, "167.235.223.34");
 
         let fetch = load_testdata_json("events/send_fetch_request.json").unwrap();
-        assert!(matches!(parse_event(&fetch).unwrap(), ParsedEvent::SendFetchRequest(_)));
+        assert!(matches!(
+            parse_event(&fetch).unwrap(),
+            ParsedEvent::SendFetchRequest(_)
+        ));
 
         let done = load_testdata_json("events/completed_block_fetch.json").unwrap();
         let ParsedEvent::CompletedBlockFetch(c) = parse_event(&done).unwrap() else {

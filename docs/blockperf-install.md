@@ -23,7 +23,7 @@ Piped or non-interactive runs (for example `curl ... | sudo bash`) have no termi
   `${INSTALL_DIR}` already exists (before the configuration wizard).
 - `--reinstall`: replace install directory and reinstall artifacts.
 - `--update`: update only the installed `openblockperf` package in the existing
-  venv. After a successful upgrade, interactive mode asks whether to restart
+  release binary. After a successful upgrade, interactive mode asks whether to restart
   `openblockperf.service` (with `--yes`, restart is automatic when the unit is
   already active).
 - `--remove`: remove service, wrapper, and install directory.
@@ -104,13 +104,13 @@ parsing is working.
 If no key is provided, register after install:
 
 ```bash
-<INSTALL_DIR>/venv/bin/blockperf --config ${INSTALL_DIR}/config.json register-ip
+blockperf --config ${INSTALL_DIR}/config.json register-ip
 ```
 
 Relay/IP registration (for unattended relays):
 
 ```bash
-<INSTALL_DIR>/venv/bin/blockperf --config ${INSTALL_DIR}/config.json register-ip
+blockperf --config ${INSTALL_DIR}/config.json register-ip
 ```
 
 In relay mode, the client proves IPv4 and IPv6 separately (as available) via
@@ -224,7 +224,7 @@ before a subcommand to override:
 ```bash
 blockperf register-ip
 # or explicitly:
-<INSTALL_DIR>/venv/bin/blockperf --config ${INSTALL_DIR}/config.json register-ip
+blockperf --config ${INSTALL_DIR}/config.json register-ip
 ```
 
 When the config file already exists:
@@ -261,7 +261,8 @@ existing host.
 
 - Installer uses strict shell settings (`set -euo pipefail`).
 - On install failures, it prints the failing command and attempts limited rollback of artifacts created in the current run.
-- If `pip install` fails, it prints a verbose retry command.
+- If binary download or checksum verification fails, the previous binary/unit
+  are kept for rollback (`blockperf.prev`, unit `.prev`).
 - If service start fails, it prints `systemctl` error output.
 
 ## Operational commands

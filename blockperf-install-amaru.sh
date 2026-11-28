@@ -6,9 +6,8 @@
 # Docker: pass --node-unit-name and/or --tracer-log-file explicitly.
 #
 # This script:
-#   1. Creates an installation directory for the virtual environment
-#   2. Creates a Python virtual environment using the system Python
-#   3. Installs the openblockperf package from PyPI
+#   1. Creates an installation directory for the release binary
+#   2. Installs a verified OpenBlockPerf release binary (or LOCAL_BINARY)
 #   4. Writes a config file with node_kind=amaru (journal default)
 #   5. Writes a systemd service unit PartOf= the Amaru unit
 #
@@ -32,10 +31,10 @@
 #   sudo ./blockperf-install.sh --network preprod
 #   sudo ./blockperf-install.sh --api-key 'YOUR_KEY'   # or: sudo -E ./blockperf-install.sh   with OPENBLOCKPERF_API_KEY set
 #   sudo ./blockperf-install.sh --api-key-file /root/openblockperf-api-key.txt
-#   sudo PACKAGE_VERSION=0.0.5 ./blockperf-install.sh
+#   sudo RELEASE_VERSION=0.1.0 ./blockperf-install.sh
 #
 # Configurable environment variables:
-#   INSTALL_DIR       Base directory for the virtual environment and data
+#   INSTALL_DIR       Base directory for binary, config, and data
 #                     Default: /opt/cardano/openblockperf
 #   PYTHON            Python interpreter to use for creating the venv
 #                     Default: python3
@@ -70,16 +69,16 @@ set -euo pipefail
 
 OBP_DOC_REGISTER_URL="https://forum.cardano.org/t/new-calidus-pool-key-for-spos-and-services-interacting-with-pools/143812/26"
 # Internal installer version (reserved for future remote update checks).
-INSTALLER_VERSION="0.1.0"
-INSTALLER_REMOTE_URL="https://raw.githubusercontent.com/cardano-foundation/openblockperf/main/blockperf-install-amaru.sh"
+INSTALLER_VERSION="0.2.0"
+INSTALLER_REMOTE_URL="https://raw.githubusercontent.com/cardano-foundation/openblockperf/v0.1.0/blockperf-install-amaru.sh"
 
 # ---------------------------------------------------------------------------
 # Configuration — all values can be overridden via environment variables
 # ---------------------------------------------------------------------------
 INSTALL_DIR="${INSTALL_DIR:-/opt/cardano/openblockperf}"
-PYTHON="${PYTHON:-python3}"
-PACKAGE_NAME="openblockperf"
-PACKAGE_VERSION="${PACKAGE_VERSION:-}"
+RELEASE_VERSION="${RELEASE_VERSION:-}"
+LOCAL_BINARY="${LOCAL_BINARY:-}"
+GITHUB_REPO="${GITHUB_REPO:-cardano-foundation/openblockperf}"
 SERVICE_USER="${SERVICE_USER:-}"
 SERVICE_GROUP="${SERVICE_GROUP:-}"
 SERVICE_FILE="${SERVICE_FILE:-/etc/systemd/system/openblockperf.service}"
@@ -121,9 +120,11 @@ CREATED_INSTALL_DIR="false"
 INSTALL_DIR_EXISTED_BEFORE="false"
 
 # Derived values
-VENV_DIR="${INSTALL_DIR}/venv"
+BIN_DIR="${INSTALL_DIR}/bin"
+BIN_PATH="${BIN_DIR}/blockperf"
+VENV_DIR="${INSTALL_DIR}/venv"  # legacy; removed on upgrade
 CONFIG_FILE="${INSTALL_DIR}/config.json"
-PACKAGE_SPEC="${PACKAGE_NAME}${PACKAGE_VERSION:+==${PACKAGE_VERSION}}"
+PACKAGE_SPEC=""  # unused (Rust binary)
 UNIT_NAME="$(basename "${SERVICE_FILE}")"
 
 # ---------------------------------------------------------------------------
@@ -370,7 +371,7 @@ Usage:
 Modes:
   --install      Install if target paths are empty (default)
   --reinstall    Reinstall package and replace install directory
-  --update       Update only the installed openblockperf package in the existing venv
+  --update       Update the installed blockperf binary from GitHub Releases (or LOCAL_BINARY)
   --remove       Remove service, wrapper, and installation directory
 
 Options:
@@ -412,6 +413,176 @@ Options:
   -h, --help     Show this help
 EOF
 }
+
+
+# --- begin blockperf-install-common (inlined for single-script installs) ---
+: "${INSTALL_DIR:=/opt/cardano/openblockperf}"
+: "${WRAPPER_COMMAND:=/usr/local/bin/blockperf}"
+: "${GITHUB_REPO:=cardano-foundation/openblockperf}"
+: "${RELEASE_VERSION:=}"
+: "${LOCAL_BINARY:=}"
+: "${RELEASE_ASSET_PREFIX:=blockperf}"
+
+BIN_DIR="${BIN_DIR:-${INSTALL_DIR}/bin}"
+BIN_PATH="${BIN_PATH:-${BIN_DIR}/blockperf}"
+PREV_BIN_PATH="${PREV_BIN_PATH:-${BIN_DIR}/blockperf.prev}"
+PREV_SERVICE_FILE="${PREV_SERVICE_FILE:-${SERVICE_FILE:-/etc/systemd/system/openblockperf.service}.prev}"
+CONFIG_FILE="${CONFIG_FILE:-${INSTALL_DIR}/config.json}"
+
+obp_detect_arch() {
+    local m
+    m="$(uname -m)"
+    case "${m}" in
+        x86_64|amd64) echo "x86_64-unknown-linux-gnu" ;;
+        aarch64|arm64) echo "aarch64-unknown-linux-gnu" ;;
+        *) die "Unsupported architecture: ${m} (need x86_64 or aarch64)" ;;
+    esac
+}
+
+obp_release_tag() {
+    if [[ -n "${RELEASE_VERSION}" ]]; then
+        echo "v${RELEASE_VERSION#v}"
+    else
+        # Latest published release tag (maintainers cut the first tag).
+        curl -fsSL "https://api.github.com/repos/${GITHUB_REPO}/releases/latest" \
+            | jq -r '.tag_name // empty'
+    fi
+}
+
+obp_asset_names() {
+    local tag arch
+    tag="$(obp_release_tag)"
+    [[ -n "${tag}" ]] || die "Could not resolve a GitHub release tag. Set RELEASE_VERSION=0.1.0 or pass --binary."
+    arch="$(obp_detect_arch)"
+    echo "${tag}"
+    echo "${RELEASE_ASSET_PREFIX}-${tag}-${arch}.tar.gz"
+    echo "SHA256SUMS"
+}
+
+obp_download_and_verify() {
+    local dest_dir="$1"
+    mkdir -p "${dest_dir}"
+    local tag archive sums url_base
+    tag="$(obp_asset_names | sed -n '1p')"
+    archive="$(obp_asset_names | sed -n '2p')"
+    sums="$(obp_asset_names | sed -n '3p')"
+    url_base="https://github.com/${GITHUB_REPO}/releases/download/${tag}"
+
+    ok "Downloading ${archive} from ${tag} ..."
+    if ! curl -fsSL "${url_base}/${archive}" -o "${dest_dir}/${archive}"; then
+        die "Failed to download ${url_base}/${archive}"
+    fi
+    if ! curl -fsSL "${url_base}/${sums}" -o "${dest_dir}/${sums}"; then
+        die "Failed to download checksums ${url_base}/${sums}"
+    fi
+    (
+        cd "${dest_dir}"
+        local expected actual
+        expected="$(grep -E "[[:space:]]${archive}\$" "${sums}" | awk '{print $1}')"
+        [[ -n "${expected}" ]] || die "No checksum entry for ${archive} in ${sums}"
+        if command -v sha256sum &>/dev/null; then
+            actual="$(sha256sum "${archive}" | awk '{print $1}')"
+        else
+            actual="$(shasum -a 256 "${archive}" | awk '{print $1}')"
+        fi
+        if [[ "${actual}" != "${expected}" ]]; then
+            die "Checksum mismatch for ${archive}: expected ${expected}, got ${actual}"
+        fi
+        ok "Checksum verified for ${archive}"
+        tar -xzf "${archive}"
+    )
+    local extracted
+    extracted="$(find "${dest_dir}" -type f -name blockperf | head -n1)"
+    [[ -n "${extracted}" && -x "${extracted}" ]] || die "Archive did not contain an executable blockperf"
+    echo "${extracted}"
+}
+
+obp_backup_for_rollback() {
+    if [[ -x "${BIN_PATH}" ]]; then
+        cp -a "${BIN_PATH}" "${PREV_BIN_PATH}"
+        ok "Saved previous binary to ${PREV_BIN_PATH}"
+    fi
+    if [[ -f "${SERVICE_FILE}" ]]; then
+        cp -a "${SERVICE_FILE}" "${PREV_SERVICE_FILE}"
+        ok "Saved previous unit to ${PREV_SERVICE_FILE}"
+    fi
+}
+
+obp_install_binary_file() {
+    local src="$1"
+    [[ -f "${src}" ]] || die "Binary not found: ${src}"
+    mkdir -p "${BIN_DIR}"
+    install -o root -g root -m 755 "${src}" "${BIN_PATH}"
+    ok "Installed binary: ${BIN_PATH}"
+}
+
+obp_install_release_or_local_binary() {
+    if [[ -n "${LOCAL_BINARY}" ]]; then
+        [[ -x "${LOCAL_BINARY}" ]] || die "LOCAL_BINARY is not executable: ${LOCAL_BINARY}"
+        obp_backup_for_rollback
+        obp_install_binary_file "${LOCAL_BINARY}"
+        return 0
+    fi
+    local tmp extracted
+    tmp="$(mktemp -d)"
+    # shellcheck disable=SC2064
+    trap "rm -rf '${tmp}'" RETURN
+    extracted="$(obp_download_and_verify "${tmp}")"
+    obp_backup_for_rollback
+    obp_install_binary_file "${extracted}"
+}
+
+obp_rollback_binary() {
+    if [[ -x "${PREV_BIN_PATH}" ]]; then
+        install -o root -g root -m 755 "${PREV_BIN_PATH}" "${BIN_PATH}"
+        warn "Restored previous binary from ${PREV_BIN_PATH}"
+    fi
+    if [[ -f "${PREV_SERVICE_FILE}" ]]; then
+        cp -a "${PREV_SERVICE_FILE}" "${SERVICE_FILE}"
+        systemctl daemon-reload || true
+        warn "Restored previous unit from ${PREV_SERVICE_FILE}"
+    fi
+}
+
+obp_restrict_config_perms() {
+    # API key lives here: owner service user, group service group, no world read.
+    if [[ -f "${CONFIG_FILE}" ]]; then
+        chown "${SERVICE_USER}:${SERVICE_GROUP}" "${CONFIG_FILE}"
+        chmod 640 "${CONFIG_FILE}"
+    fi
+}
+
+obp_remove_legacy_venv() {
+    if [[ -d "${INSTALL_DIR}/venv" ]]; then
+        ok "Removing legacy Python venv at ${INSTALL_DIR}/venv"
+        rm -rf "${INSTALL_DIR}/venv"
+    fi
+}
+
+obp_write_wrapper() {
+    ok "Writing wrapper command: ${WRAPPER_COMMAND}"
+    mkdir -p "$(dirname "${WRAPPER_COMMAND}")"
+    cat > "${WRAPPER_COMMAND}" <<EOF
+#!/usr/bin/env bash
+# Default config for CLI convenience; explicit --config still overrides.
+export OPENBLOCKPERF_CONFIG="\${OPENBLOCKPERF_CONFIG:-${CONFIG_FILE}}"
+exec "${BIN_PATH}" "\$@"
+EOF
+    chown root:root "${WRAPPER_COMMAND}"
+    chmod 755 "${WRAPPER_COMMAND}"
+}
+
+obp_managed_cleanup_paths() {
+    # Only known managed paths (never wipe arbitrary trees).
+    echo "${BIN_PATH}"
+    echo "${PREV_BIN_PATH}"
+    echo "${WRAPPER_COMMAND}"
+    echo "${SERVICE_FILE}"
+    echo "${PREV_SERVICE_FILE}"
+    echo "${INSTALL_DIR}/venv"
+}
+# --- end blockperf-install-common ---
+
 
 parse_args() {
     while [[ $# -gt 0 ]]; do
@@ -472,8 +643,18 @@ parse_args() {
                 CLI_API_KEY_MODE="$2"
                 shift 2
                 ;;
+            --binary|--local-binary)
+                [[ $# -ge 2 ]] || die "--binary requires a path to a blockperf executable"
+                LOCAL_BINARY="$2"
+                shift 2
+                ;;
+            --release-version)
+                [[ $# -ge 2 ]] || die "--release-version requires a semver (e.g. 0.1.0)"
+                RELEASE_VERSION="$2"
+                shift 2
+                ;;
             --version)
-                echo "blockperf-install.sh version ${INSTALLER_VERSION}"
+                echo "blockperf-install-amaru.sh version ${INSTALLER_VERSION}"
                 exit 0
                 ;;
             -h|--help) usage; exit 0 ;;
@@ -1309,8 +1490,8 @@ resolve_api_key() {
                 *)
                     echo
                     info "After this install finishes, register and obtain an API key with:"
-                    echo "    ${INSTALL_DIR}/venv/bin/blockperf --config ${CONFIG_FILE} register-ip"
-                    echo "    ${INSTALL_DIR}/venv/bin/blockperf --config ${CONFIG_FILE} register-calidus --help"
+                    echo "    ${WRAPPER_COMMAND} --config ${CONFIG_FILE} register-ip"
+                    echo "    ${WRAPPER_COMMAND} --config ${CONFIG_FILE} register-calidus --help"
                     info "Calidus registration requires a Calidus key; see:  ${OBP_DOC_REGISTER_URL}"
                     info "Then set api_key in ${CONFIG_FILE} and start the service."
                     ;;
@@ -1322,11 +1503,11 @@ resolve_api_key() {
 maybe_register_relay_api_key() {
     [[ "${API_KEY_MODE_EFFECTIVE}" == "relay" ]] || return 0
     [[ -n "${API_KEY_TO_INSTALL}" ]] && return 0
-    [[ -x "${VENV_DIR}/bin/blockperf" ]] || die "Relay API key mode requested, but ${VENV_DIR}/bin/blockperf is not available."
+    [[ -x "${BIN_PATH}" ]] || die "Relay API key mode requested, but ${BIN_PATH} is not available."
 
     info "Registering API key in relay mode (public IP based: IPv4/IPv6 probes as available)..."
     local reg_out="" parsed_key="" relay_v4="" relay_v6=""
-    local register_cmd=("${VENV_DIR}/bin/blockperf")
+    local register_cmd=("${BIN_PATH}")
     if [[ -n "${NETWORK}" ]]; then
         register_cmd+=(--network "${NETWORK}")
     fi
@@ -1351,7 +1532,7 @@ maybe_register_relay_api_key() {
         if [[ "${ASSUME_YES}" == "true" ]]; then
             die "Relay API key auto-registration failed in --yes mode. Provide --api-key/--api-key-file or use --api-key-mode calidus."
         fi
-        warn "Continuing without API key. You can register manually later with: ${VENV_DIR}/bin/blockperf --config ${CONFIG_FILE} register-ip"
+        warn "Continuing without API key. You can register manually later with: ${BIN_PATH} --config ${CONFIG_FILE} register-ip"
         return 0
     fi
 
@@ -1635,7 +1816,7 @@ check_install_target_early() {
     if [[ "${MODE}" == "update" && ! -d "${INSTALL_DIR}" ]]; then
         die "Install directory not found: ${INSTALL_DIR}. Run a full install first."
     fi
-    if [[ "${MODE}" == "update" && ! -x "${VENV_DIR}/bin/blockperf" && ! -x "${VENV_DIR}/bin/pip" ]]; then
+    if [[ "${MODE}" == "update" && ! -x "${BIN_PATH}" && ! -x "${VENV_DIR}/bin/pip" ]]; then
         die "No OpenBlockPerf virtualenv found at ${VENV_DIR}. Run a full install or --reinstall first."
     fi
 }
@@ -1674,32 +1855,19 @@ create_install_dir() {
 }
 
 create_venv() {
-    if [[ -d "${VENV_DIR}" ]]; then
-        warn "Virtual environment already exists at ${VENV_DIR} — reusing it."
-    else
-        ok "Creating virtual environment at ${VENV_DIR} ..."
-        run_as_service_user "${PYTHON}" -m venv "${VENV_DIR}"
-    fi
-    # Some distro Python builds create a venv without pip even when ensurepip is
-    # available (e.g. when the venv was created by an older script without --upgrade-deps).
-    # Bootstrap pip explicitly if it is missing, then upgrade it.
-    if [[ ! -x "${VENV_DIR}/bin/pip" ]]; then
-        info "pip not found in venv — bootstrapping via ensurepip ..."
-        run_as_service_user "${VENV_DIR}/bin/python" -m ensurepip --upgrade
-    fi
-    run_as_service_user "${VENV_DIR}/bin/python" -m pip install --quiet --upgrade pip
+    # Compatibility shim: Python venv is no longer used.
+    :
 }
 
 install_package() {
-    ok "Installing ${PACKAGE_SPEC} from PyPI ..."
-    if ! run_as_service_user "${VENV_DIR}/bin/pip" install --quiet "${PACKAGE_SPEC}"; then
-        warn "Package install failed for ${PACKAGE_SPEC}."
-        warn "Try manually with verbose output:"
-        warn "  ${VENV_DIR}/bin/pip install -v ${PACKAGE_SPEC}"
-        die "pip install failed."
+    ok "Installing OpenBlockPerf binary ..."
+    if ! obp_install_release_or_local_binary; then
+        warn "Binary install failed; attempting rollback."
+        obp_rollback_binary || true
+        die "binary install failed."
     fi
+    obp_remove_legacy_venv
 }
-
 get_current_installed_package_version() {
     [[ -x "${VENV_DIR}/bin/pip" ]] || return 1
     run_as_service_user "${VENV_DIR}/bin/pip" show "${PACKAGE_NAME}" 2>/dev/null | sed -nE 's/^Version: (.+)$/\1/p' | head -n1
@@ -1715,7 +1883,7 @@ get_pypi_summary_text() {
 }
 
 update_package_only_mode() {
-    [[ -x "${VENV_DIR}/bin/pip" ]] || die "No venv found at ${VENV_DIR}. Install first before using --update."
+    [[ -x "${BIN_PATH}" || -n "${LOCAL_BINARY}" ]] || die "No binary at ${BIN_PATH}. Install first before using --update (or set LOCAL_BINARY)."
 
     # --update skips resolve_service_identity; infer owner of the venv for pip (same as install-time cache issue).
     if [[ -z "${SERVICE_USER}" ]]; then
@@ -1756,15 +1924,15 @@ update_package_only_mode() {
 
     installer_step_banner 3 3 "Upgrade openblockperf in the virtual environment..."
     confirm_or_die "Proceed with package update now?"
-    if ! run_as_service_user "${VENV_DIR}/bin/pip" install --quiet --upgrade "${PACKAGE_NAME}"; then
-        warn "Package update failed."
-        warn "Try manually with verbose output:"
-        warn "  ${VENV_DIR}/bin/pip install -v --upgrade ${PACKAGE_NAME}"
-        die "pip update failed."
+    if ! obp_install_release_or_local_binary; then
+        warn "Binary update failed; attempting rollback."
+        obp_rollback_binary || true
+        die "binary update failed."
     fi
+    obp_remove_legacy_venv
     local updated_version
-    updated_version="$(get_current_installed_package_version || true)"
-    ok "Updated ${PACKAGE_NAME} to ${updated_version:-unknown}."
+    updated_version="$("${BIN_PATH}" version 2>/dev/null || true)"
+    ok "Updated blockperf binary (${updated_version:-unknown})."
     maybe_restart_service_after_update
 }
 
@@ -1846,14 +2014,18 @@ run_as_service_user() {
 
 prepare_install_dir_for_service_user() {
     assert_install_service_accounts
-    info "Changing ownership of ${INSTALL_DIR} to ${SERVICE_USER}:${SERVICE_GROUP} before venv/pip (pip runs as this user)."
-    chown -R "${SERVICE_USER}:${SERVICE_GROUP}" "${INSTALL_DIR}"
+    info "Preparing ${INSTALL_DIR} for ${SERVICE_USER}:${SERVICE_GROUP} (config/data); binary stays root-owned."
+    mkdir -p "${INSTALL_DIR}" "${BIN_DIR}"
+    chown "${SERVICE_USER}:${SERVICE_GROUP}" "${INSTALL_DIR}"
 }
 
 configure_ownership() {
     assert_install_service_accounts
-    chown -R "${SERVICE_USER}:${SERVICE_GROUP}" "${INSTALL_DIR}"
-    ok "Ownership of ${INSTALL_DIR} set to ${SERVICE_USER}:${SERVICE_GROUP}."
+    chown "${SERVICE_USER}:${SERVICE_GROUP}" "${INSTALL_DIR}"
+    [[ -f "${CONFIG_FILE}" ]] && chown "${SERVICE_USER}:${SERVICE_GROUP}" "${CONFIG_FILE}"
+    [[ -x "${BIN_PATH}" ]] && chown root:root "${BIN_PATH}" && chmod 755 "${BIN_PATH}"
+    obp_restrict_config_perms
+    ok "Ownership prepared for ${SERVICE_USER}:${SERVICE_GROUP} (binary root-owned)."
 }
 
 # Emit a JSON string literal, escaping backslash and double-quote.
@@ -1948,7 +2120,8 @@ write_config_file() {
 EOF
 
     # The file may contain an API key — readable by the service user only.
-    chmod 664 "${CONFIG_FILE}"
+    chmod 640 "${CONFIG_FILE}"
+    chown "${SERVICE_USER}:${SERVICE_GROUP}" "${CONFIG_FILE}"
     if [[ "${CONFIG_FILE_RESULT}" == "new" || "${CONFIG_FILE_RESULT}" == "replaced" || "${CONFIG_FILE_RESULT}" == "replaced-after-backup" ]]; then
         CREATED_CONFIG_FILE="true"
     fi
@@ -1966,11 +2139,10 @@ EOF
 install_core() {
     create_install_dir
     prepare_install_dir_for_service_user
-    create_venv
     install_package
     maybe_register_relay_api_key
-    configure_ownership
     write_config_file
+    configure_ownership
     write_service_file
     write_wrappercommand_file
     ensure_service_user_config_env
@@ -2015,7 +2187,7 @@ print_post_install_summary() {
     echo "Installer version: ${INSTALLER_VERSION}"
     echo
     echo "Summary:"
-    echo "  • Virtual env:      ${VENV_DIR}"
+    echo "  • Binary:           ${BIN_PATH}"
     echo "  • CLI wrapper:      ${WRAPPER_COMMAND}"
     echo "  • Config file:      ${CONFIG_FILE}"
     echo "  • Config env:       OPENBLOCKPERF_CONFIG (wrapper exports it; optional shell profile)"
@@ -2036,8 +2208,8 @@ print_post_install_summary() {
     else
         echo "Next steps (API key not set in this run):"
         echo "  1. Register and obtain an API key using your stake pool Calidus key or this node's public IP:"
-        echo "       ${INSTALL_DIR}/venv/bin/blockperf --config ${CONFIG_FILE} register-ip"
-        echo "       ${INSTALL_DIR}/venv/bin/blockperf --config ${CONFIG_FILE} register-calidus --help"
+        echo "       ${WRAPPER_COMMAND} --config ${CONFIG_FILE} register-ip"
+        echo "       ${WRAPPER_COMMAND} --config ${CONFIG_FILE} register-calidus --help"
         echo "  2. Set \"api_key\" in ${CONFIG_FILE}"
         echo "  3. Start the service:  systemctl start ${UNIT_NAME}"
         echo "  4. Status:  systemctl status ${UNIT_NAME}"
@@ -2062,7 +2234,7 @@ print_post_install_summary() {
 }
 
 write_service_file() {
-    local bin="${VENV_DIR}/bin/blockperf"
+    local bin="${BIN_PATH}"
     ok "Writing systemd unit: ${SERVICE_FILE}"
     mkdir -p "$(dirname "${SERVICE_FILE}")"
     # After= orders start after the node. PartOf= propagates stop/restart from
@@ -2098,17 +2270,7 @@ EOF
 }
 
 write_wrappercommand_file() {
-    local bin="${WRAPPER_COMMAND}"
-    ok "Writing wrapper command: ${WRAPPER_COMMAND}"
-    mkdir -p "$(dirname "${WRAPPER_COMMAND}")"
-    cat > "${WRAPPER_COMMAND}" <<EOF
-#!/usr/bin/env bash
-# Default config for CLI convenience; explicit --config still overrides.
-export OPENBLOCKPERF_CONFIG="${CONFIG_FILE}"
-exec ${INSTALL_DIR}/venv/bin/blockperf "\$@"
-EOF
-
-    chmod 755 "${WRAPPER_COMMAND}"
+    obp_write_wrapper
     CREATED_WRAPPER_FILE="true"
 }
 
@@ -2283,8 +2445,7 @@ main() {
     fi
 
     if [[ "${MODE}" == "update" ]]; then
-        installer_step_banner 2 3 "Verify Python and compare package versions..."
-        check_python
+        installer_step_banner 2 3 "Verify binary and update release..."
         update_package_only_mode
         return 0
     fi

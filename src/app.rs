@@ -1,0 +1,589 @@
+//! Long-running service orchestration (TaskGroup equivalent).
+
+use crate::amaru::{is_amaru_message, AmaruPeerBridge};
+use crate::apiclient::ApiClient;
+use crate::blocksample::BlockSampleGroup;
+use crate::config::AppSettings;
+use crate::ekg::EkgClient;
+use crate::events::{parse_event, EventError, ParsedEvent};
+use crate::logreader::{make_log_reader, NodeLogReader};
+use crate::peer_tracker::PeerTracker;
+use anyhow::Result;
+use futures::StreamExt;
+use std::collections::HashMap;
+use std::sync::Arc;
+use tokio::sync::{Mutex, Notify, RwLock};
+use tokio::time::{interval, Duration};
+use tokio_util::sync::CancellationToken;
+use tracing::{info, warn};
+
+pub const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub struct Blockperf {
+    settings: AppSettings,
+}
+
+impl Blockperf {
+    pub fn new(settings: AppSettings) -> Self {
+        Self { settings }
+    }
+
+    /// Run the service until SIGINT/SIGTERM, cancellation, or a fatal task error.
+    ///
+    /// One-shot work such as clientinfo must not tear down the collector.
+    pub async fn start(self) -> Result<()> {
+        let settings = Arc::new(self.settings);
+        let api = Arc::new(Mutex::new(ApiClient::new((*settings).clone(), true).await?));
+        let tracker = Arc::new(Mutex::new(PeerTracker::new(
+            HashMap::new(),
+            settings.peer_event_stable_seconds,
+            settings.peer_signal_ttl_seconds,
+        )));
+        let groups: Arc<Mutex<HashMap<String, BlockSampleGroup>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let synced = Arc::new(RwLock::new(!settings.sync_check_enabled));
+        let synced_notify = Arc::new(Notify::new());
+        if !settings.sync_check_enabled {
+            synced_notify.notify_waiters();
+        }
+        let pending_reports: Arc<Mutex<Vec<crate::peer_tracker::PeerReport>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let cancel = CancellationToken::new();
+
+        // Graceful shutdown on Ctrl-C / SIGTERM (Unix).
+        {
+            let cancel = cancel.clone();
+            tokio::spawn(async move {
+                #[cfg(unix)]
+                {
+                    use tokio::signal::unix::{signal, SignalKind};
+                    let mut sigterm = signal(SignalKind::terminate()).ok();
+                    let mut sigint = signal(SignalKind::interrupt()).ok();
+                    tokio::select! {
+                        _ = tokio::signal::ctrl_c() => {}
+                        _ = async {
+                            if let Some(s) = sigterm.as_mut() {
+                                s.recv().await;
+                            } else {
+                                std::future::pending::<()>().await;
+                            }
+                        } => {}
+                        _ = async {
+                            if let Some(s) = sigint.as_mut() {
+                                s.recv().await;
+                            } else {
+                                std::future::pending::<()>().await;
+                            }
+                        } => {}
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = tokio::signal::ctrl_c().await;
+                }
+                info!("shutdown signal received");
+                cancel.cancel();
+            });
+        }
+
+        let mut set = tokio::task::JoinSet::new();
+
+        {
+            let api = api.clone();
+            let settings = settings.clone();
+            let synced = synced.clone();
+            let synced_notify = synced_notify.clone();
+            let cancel = cancel.clone();
+            set.spawn(async move {
+                send_clientinfo_task(api, settings, synced, synced_notify, cancel).await
+            });
+        }
+
+        if settings.sync_check_enabled {
+            let settings = settings.clone();
+            let synced = synced.clone();
+            let synced_notify = synced_notify.clone();
+            let cancel = cancel.clone();
+            set.spawn(
+                async move { monitor_sync_state(settings, synced, synced_notify, cancel).await },
+            );
+        }
+
+        {
+            let settings = settings.clone();
+            let tracker = tracker.clone();
+            let groups = groups.clone();
+            let synced = synced.clone();
+            let pending_reports = pending_reports.clone();
+            let cancel = cancel.clone();
+            set.spawn(async move {
+                process_events(settings, tracker, groups, synced, pending_reports, cancel).await
+            });
+        }
+
+        {
+            let settings = settings.clone();
+            let groups = groups.clone();
+            let api = api.clone();
+            let cancel = cancel.clone();
+            set.spawn(async move { send_block_samples(settings, groups, api, cancel).await });
+        }
+
+        {
+            let tracker = tracker.clone();
+            let api = api.clone();
+            let pending_reports = pending_reports.clone();
+            let cancel = cancel.clone();
+            set.spawn(
+                async move { flush_peer_reports(tracker, api, pending_reports, cancel).await },
+            );
+        }
+
+        {
+            let api = api.clone();
+            let cancel = cancel.clone();
+            set.spawn(async move { refresh_api_endpoints(api, cancel).await });
+        }
+
+        {
+            let tracker = tracker.clone();
+            let cancel = cancel.clone();
+            set.spawn(async move { peer_stats_loop(tracker, cancel).await });
+        }
+
+        while let Some(joined) = set.join_next().await {
+            match joined {
+                Ok(Ok(())) => {
+                    // A background task finished (usually after cancel). Keep
+                    // draining until all stop; do not treat clientinfo success
+                    // as fatal.
+                    if cancel.is_cancelled() {
+                        set.abort_all();
+                        break;
+                    }
+                }
+                Ok(Err(e)) => {
+                    cancel.cancel();
+                    set.abort_all();
+                    return Err(e);
+                }
+                Err(e) if e.is_cancelled() => {}
+                Err(e) => {
+                    cancel.cancel();
+                    set.abort_all();
+                    return Err(e.into());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn send_clientinfo_task(
+    api: Arc<Mutex<ApiClient>>,
+    settings: Arc<AppSettings>,
+    synced: Arc<RwLock<bool>>,
+    synced_notify: Arc<Notify>,
+    cancel: CancellationToken,
+) -> Result<()> {
+    if settings.sync_check_enabled {
+        loop {
+            if *synced.read().await {
+                break;
+            }
+            tokio::select! {
+                _ = cancel.cancelled() => return Ok(()),
+                _ = synced_notify.notified() => {}
+            }
+        }
+    }
+
+    let ekg = EkgClient::new(&settings.ekg_url).ok();
+    let mut delay = Duration::from_secs(10);
+    let max_delay = Duration::from_secs(60);
+    loop {
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
+        let node_version = if let Some(ekg) = &ekg {
+            match ekg.get_node_version().await {
+                Ok(v) => v,
+                Err(e) => {
+                    if !settings.sync_check_enabled {
+                        // Amaru / no EKG: still report client, version unknown.
+                        warn!(error = %e, "node version unavailable; sending unknown");
+                        "unknown".to_string()
+                    } else {
+                        warn!(error = %e, "EKG node version failed; retrying");
+                        tokio::select! {
+                            _ = cancel.cancelled() => return Ok(()),
+                            _ = tokio::time::sleep(delay) => {}
+                        }
+                        delay = (delay + Duration::from_secs(10)).min(max_delay);
+                        continue;
+                    }
+                }
+            }
+        } else {
+            "unknown".to_string()
+        };
+
+        let result = {
+            let mut guard = api.lock().await;
+            guard.submit_clientinfo(&node_version, CLIENT_VERSION).await
+        };
+        match result {
+            Ok(()) => {
+                info!(%node_version, "clientinfo submitted");
+                // Stay alive until shutdown so JoinSet does not see a clean exit
+                // as a reason to tear down collectors.
+                cancel.cancelled().await;
+                return Ok(());
+            }
+            Err(e) => {
+                warn!(error = %e, "clientinfo submit failed; retrying");
+                tokio::select! {
+                    _ = cancel.cancelled() => return Ok(()),
+                    _ = tokio::time::sleep(delay) => {}
+                }
+                delay = (delay + Duration::from_secs(10)).min(max_delay);
+            }
+        }
+    }
+}
+
+async fn monitor_sync_state(
+    settings: Arc<AppSettings>,
+    synced: Arc<RwLock<bool>>,
+    synced_notify: Arc<Notify>,
+    cancel: CancellationToken,
+) -> Result<()> {
+    let ekg = EkgClient::new(&settings.ekg_url)?;
+    let mut tick = interval(Duration::from_secs(settings.sync_check_interval.max(1)));
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => return Ok(()),
+            _ = tick.tick() => {}
+        }
+        match ekg.is_synced(settings.sync_check_threshold).await {
+            Ok(true) => {
+                let mut g = synced.write().await;
+                if !*g {
+                    info!("node sync gate open");
+                    *g = true;
+                    synced_notify.notify_waiters();
+                }
+            }
+            Ok(false) => {
+                let mut g = synced.write().await;
+                if *g {
+                    warn!("node sync gate closed");
+                    *g = false;
+                }
+            }
+            Err(e) => warn!(error = %e, "sync check failed"),
+        }
+    }
+}
+
+async fn process_events(
+    settings: Arc<AppSettings>,
+    tracker: Arc<Mutex<PeerTracker>>,
+    groups: Arc<Mutex<HashMap<String, BlockSampleGroup>>>,
+    synced: Arc<RwLock<bool>>,
+    pending_reports: Arc<Mutex<Vec<crate::peer_tracker::PeerReport>>>,
+    cancel: CancellationToken,
+) -> Result<()> {
+    let mut reader: Box<dyn NodeLogReader> = make_log_reader(
+        settings.tracer_log_file.as_deref(),
+        &settings.node_unit_name,
+    );
+    reader.connect().await?;
+    info!("log reader connected");
+    let mut stream = reader.read_messages();
+    let mut amaru_bridge =
+        AmaruPeerBridge::new(settings.local_addr.clone(), settings.local_port as i32);
+    loop {
+        let item = tokio::select! {
+            _ = cancel.cancelled() => {
+                drop(stream);
+                reader.close().await?;
+                return Ok(());
+            }
+            item = stream.next() => item,
+        };
+        let Some(item) = item else {
+            break;
+        };
+        let raw = item?;
+        if !*synced.read().await {
+            continue;
+        }
+
+        let kind = settings.node_kind.as_str();
+        let amaru = is_amaru_message(&raw);
+        if kind == "haskell" && amaru {
+            continue;
+        }
+        if kind == "amaru" && !amaru {
+            continue;
+        }
+
+        if kind == "amaru" || (kind == "auto" && amaru) {
+            let mut batch = Vec::new();
+            match amaru_bridge.parse_block_events(&raw) {
+                Ok(Some(events)) => batch = events,
+                Ok(None) => {}
+                Err(e) => {
+                    warn!(error = %e, "invalid amaru block event");
+                }
+            }
+            let peer_reports = {
+                let mut t = tracker.lock().await;
+                amaru_bridge.apply_message(&mut t, &raw)
+            };
+            pending_reports.lock().await.extend(peer_reports);
+            for parsed in batch {
+                match parsed {
+                    ParsedEvent::DownloadedHeader(ref e) => {
+                        let hash = e.block_hash.clone();
+                        let mut groups = groups.lock().await;
+                        let group = groups
+                            .entry(hash.clone())
+                            .or_insert_with(|| BlockSampleGroup::new(hash, (*settings).clone()));
+                        let _ = group.add_parsed(ParsedEvent::DownloadedHeader(e.clone()));
+                        let mut t = tracker.lock().await;
+                        let _ = t.touch_signal_addr(&e.endpoints.remote_addr, e.at);
+                    }
+                    ParsedEvent::SendFetchRequest(ref e) => {
+                        let hash = e.block_hash.clone();
+                        let mut groups = groups.lock().await;
+                        let group = groups
+                            .entry(hash.clone())
+                            .or_insert_with(|| BlockSampleGroup::new(hash, (*settings).clone()));
+                        let _ = group.add_parsed(ParsedEvent::SendFetchRequest(e.clone()));
+                    }
+                    ParsedEvent::CompletedBlockFetch(ref e) => {
+                        let hash = e.block_hash.clone();
+                        let mut groups = groups.lock().await;
+                        if let Some(group) = groups.get_mut(&hash) {
+                            let _ = group.add_parsed(ParsedEvent::CompletedBlockFetch(e.clone()));
+                        }
+                        let mut t = tracker.lock().await;
+                        let _ = t.touch_signal_addr(&e.endpoints.remote_addr, e.at);
+                    }
+                    ParsedEvent::ChainAdopt(ref e) => {
+                        let hash = e.block_hash.clone();
+                        let mut groups = groups.lock().await;
+                        if let Some(group) = groups.get_mut(&hash) {
+                            let _ = group.add_parsed(ParsedEvent::ChainAdopt(e.clone()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            continue;
+        }
+
+        let batch: Vec<ParsedEvent> = match parse_event(&raw) {
+            Ok(p) => vec![p],
+            Err(EventError::UnknownNamespace(_)) => continue,
+            Err(e) => {
+                warn!(error = %e, "invalid event");
+                continue;
+            }
+        };
+
+        for parsed in batch {
+            match parsed {
+                ParsedEvent::DownloadedHeader(ref e) => {
+                    let hash = e.block_hash.clone();
+                    let mut groups = groups.lock().await;
+                    let group = groups
+                        .entry(hash.clone())
+                        .or_insert_with(|| BlockSampleGroup::new(hash, (*settings).clone()));
+                    let _ = group.add_parsed(ParsedEvent::DownloadedHeader(e.clone()));
+                    let mut t = tracker.lock().await;
+                    let _ = t.touch_signal_addr(&e.endpoints.remote_addr, e.at);
+                }
+                ParsedEvent::SendFetchRequest(ref e) => {
+                    let hash = e.block_hash.clone();
+                    let mut groups = groups.lock().await;
+                    let group = groups
+                        .entry(hash.clone())
+                        .or_insert_with(|| BlockSampleGroup::new(hash, (*settings).clone()));
+                    let _ = group.add_parsed(ParsedEvent::SendFetchRequest(e.clone()));
+                }
+                ParsedEvent::CompletedBlockFetch(ref e) => {
+                    let hash = e.block_hash.clone();
+                    let mut groups = groups.lock().await;
+                    if let Some(group) = groups.get_mut(&hash) {
+                        let _ = group.add_parsed(ParsedEvent::CompletedBlockFetch(e.clone()));
+                    }
+                    let mut t = tracker.lock().await;
+                    let _ = t.touch_signal_addr(&e.endpoints.remote_addr, e.at);
+                }
+                ParsedEvent::ChainAdopt(ref e) => {
+                    let hash = e.block_hash.clone();
+                    let mut groups = groups.lock().await;
+                    if let Some(group) = groups.get_mut(&hash) {
+                        let _ = group.add_parsed(ParsedEvent::ChainAdopt(e.clone()));
+                    }
+                }
+                ParsedEvent::HandshakeSuccess(ref h) => {
+                    let reports = {
+                        let mut t = tracker.lock().await;
+                        t.open_handshake(
+                            &h.endpoints.local_addr,
+                            h.endpoints.local_port,
+                            &h.endpoints.remote_addr,
+                            h.endpoints.remote_port,
+                            h.n2n_version,
+                            h.diffusion_mode.clone(),
+                            h.peer_sharing.clone(),
+                            h.peras_support.clone(),
+                            h.at,
+                            &h.ns,
+                        )
+                    };
+                    pending_reports.lock().await.extend(reports);
+                }
+                ParsedEvent::Peer(ref p) => {
+                    let reports = {
+                        let mut t = tracker.lock().await;
+                        t.apply_event(p)
+                    };
+                    pending_reports.lock().await.extend(reports);
+                }
+                ParsedEvent::NetworkLifecycle(ref n) => {
+                    let reports = {
+                        let mut t = tracker.lock().await;
+                        if n.start {
+                            t.on_network_start(n.at, &n.ns)
+                        } else {
+                            t.on_network_stop(n.at, &n.ns)
+                        }
+                    };
+                    pending_reports.lock().await.extend(reports);
+                }
+                ParsedEvent::Ignored => {}
+            }
+        }
+    }
+    drop(stream);
+    reader.close().await?;
+    Ok(())
+}
+
+async fn send_block_samples(
+    settings: Arc<AppSettings>,
+    groups: Arc<Mutex<HashMap<String, BlockSampleGroup>>>,
+    api: Arc<Mutex<ApiClient>>,
+    cancel: CancellationToken,
+) -> Result<()> {
+    let mut tick = interval(Duration::from_secs(
+        settings.block_sample_check_interval.max(1),
+    ));
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => return Ok(()),
+            _ = tick.tick() => {}
+        }
+        let mut ready = Vec::new();
+        {
+            let mut groups = groups.lock().await;
+            let keys: Vec<_> = groups.keys().cloned().collect();
+            for key in keys {
+                let Some(group) = groups.get(&key) else {
+                    continue;
+                };
+                if group.age_seconds() < settings.min_age {
+                    continue;
+                }
+                if group.is_complete() && group.is_ok() {
+                    if let Some(sample) = group.get_sample() {
+                        ready.push((key, sample));
+                    }
+                } else if group.age_seconds() > 600 {
+                    groups.remove(&key);
+                }
+            }
+            for (key, _) in &ready {
+                groups.remove(key);
+            }
+        }
+        for (_, sample) in ready {
+            let mut api = api.lock().await;
+            if let Err(e) = api.submit_blocksample(&sample).await {
+                warn!(error = %e, "submit blocksample failed");
+            }
+        }
+    }
+}
+
+async fn flush_peer_reports(
+    tracker: Arc<Mutex<PeerTracker>>,
+    api: Arc<Mutex<ApiClient>>,
+    pending_reports: Arc<Mutex<Vec<crate::peer_tracker::PeerReport>>>,
+    cancel: CancellationToken,
+) -> Result<()> {
+    let mut tick = interval(Duration::from_secs(5));
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => return Ok(()),
+            _ = tick.tick() => {}
+        }
+        let mut batch = {
+            let mut pending = pending_reports.lock().await;
+            std::mem::take(&mut *pending)
+        };
+        {
+            let mut t = tracker.lock().await;
+            let now = chrono::Utc::now();
+            batch.extend(t.expire_stale(now));
+        }
+        let mut api = api.lock().await;
+        for report in batch {
+            if let Err(e) = api.submit_peer_report(&report).await {
+                warn!(error = %e, "submit peerevent failed");
+            }
+        }
+    }
+}
+
+async fn refresh_api_endpoints(
+    api: Arc<Mutex<ApiClient>>,
+    cancel: CancellationToken,
+) -> Result<()> {
+    let mut tick = interval(Duration::from_secs(3600));
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => return Ok(()),
+            _ = tick.tick() => {}
+        }
+        let mut api = api.lock().await;
+        if let Err(e) = api.refresh_endpoints().await {
+            warn!(error = %e, "endpoint refresh failed");
+        }
+    }
+}
+
+async fn peer_stats_loop(
+    tracker: Arc<Mutex<PeerTracker>>,
+    cancel: CancellationToken,
+) -> Result<()> {
+    let mut tick = interval(Duration::from_secs(30));
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => return Ok(()),
+            _ = tick.tick() => {}
+        }
+        let t = tracker.lock().await;
+        info!(
+            open = t.open_count(),
+            useful = t.useful_count(),
+            generation = t.node_generation,
+            "peer tracker"
+        );
+    }
+}

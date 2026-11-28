@@ -1,7 +1,6 @@
-//! Experimental Rust OpenBlockperf client library.
+//! OpenBlockPerf client library (Rust production client).
 //!
-//! Python under `src/openblockperf/` remains the production source of truth
-//! until the parity gate in `docs/rust-parity.md` passes.
+//! The archived Python client lives under `archive/python/` as a reference only.
 
 pub mod amaru;
 pub mod apiclient;
@@ -10,6 +9,7 @@ pub mod blocksample;
 pub mod calidus;
 pub mod config;
 pub mod discovery;
+pub mod ekg;
 pub mod events;
 pub mod ip_obfuscate;
 pub mod logreader;
@@ -18,9 +18,9 @@ pub mod peer_tracker;
 
 pub use config::AppSettings;
 
-/// Repository-root relative path to shared golden fixtures.
+/// Repository-root path to shared golden fixtures.
 pub fn testdata_dir() -> std::path::PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("testdata")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata")
 }
 
 use std::path::PathBuf;

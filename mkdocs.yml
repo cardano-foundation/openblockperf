@@ -6,11 +6,19 @@ docs_dir: docs
 
 nav:
   - Introduction: index.md
+  - Install (Haskell): blockperf-install.md
+  - Install (Amaru): blockperf-install-amaru.md
+  - Upgrade to Rust: upgrade-rust.md
+  - Manual install: blockperf-install-manual.md
   - Log Reader: logreader.md
   - Tracer: tracer.md
   - Block Sample: blocksample.md
   - Peers: peers.md
-  - Publishing to PyPI: publish_pypi.md
+  - Amaru log parsing: amaru-log-parsing.md
+  - Haskell log parsing: haskell-log-parsing.md
+  - Network terminology: network-terminology.md
+  - Acceptance evidence: acceptance-evidence.md
+  - Rust production: rust-production.md
 
 theme:
   name: readthedocs

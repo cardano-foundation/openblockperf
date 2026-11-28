@@ -1,0 +1,452 @@
+//! App settings and config file loading (JSON / YAML).
+//!
+//! Precedence: defaults < config file < environment < CLI flags.
+
+use anyhow::{anyhow, bail, Result};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Network {
+    #[default]
+    Mainnet,
+    Preprod,
+    Preview,
+}
+
+impl Network {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mainnet => "mainnet",
+            Self::Preprod => "preprod",
+            Self::Preview => "preview",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "mainnet" => Some(Self::Mainnet),
+            "preprod" => Some(Self::Preprod),
+            "preview" => Some(Self::Preview),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct NetworkConfig {
+    pub magic: u64,
+    pub starttime: i64,
+}
+
+impl Network {
+    pub fn config(self) -> NetworkConfig {
+        match self {
+            Self::Mainnet => NetworkConfig {
+                magic: 764_824_073,
+                starttime: 1_591_566_291,
+            },
+            Self::Preprod => NetworkConfig {
+                magic: 1,
+                starttime: 1_654_041_600,
+            },
+            Self::Preview => NetworkConfig {
+                magic: 2,
+                starttime: 1_666_656_000,
+            },
+        }
+    }
+}
+
+pub const DEFAULT_API_SRV: &str = "_obpf._tcp.network.cardano.org";
+
+#[derive(Debug, Clone)]
+pub struct AppSettings {
+    pub api_url: Option<String>,
+    pub api_srv: String,
+    pub api_key: Option<String>,
+    pub api_request_timeout_ms: u64,
+    pub api_request_retries: u32,
+    pub peer_event_stable_seconds: u64,
+    pub peer_signal_ttl_seconds: u64,
+    pub peer_prune_idle_seconds: u64,
+    pub block_sample_check_interval: u64,
+    pub min_age: u64,
+    pub node_name: String,
+    pub node_unit_name: String,
+    pub tracer_log_file: Option<PathBuf>,
+    pub node_kind: String,
+    pub ekg_url: String,
+    pub sync_check_interval: u64,
+    pub sync_check_enabled: bool,
+    pub sync_check_threshold: f64,
+    pub local_addr: String,
+    pub local_port: u16,
+    pub obfuscate_ips: Vec<String>,
+    pub network: Network,
+    pub local_metrics_enabled: bool,
+    pub local_metrics_host: String,
+    pub local_metrics_port: u16,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            api_url: None,
+            api_srv: DEFAULT_API_SRV.to_string(),
+            api_key: None,
+            api_request_timeout_ms: 8000,
+            api_request_retries: 2,
+            peer_event_stable_seconds: 15,
+            peer_signal_ttl_seconds: 1800,
+            peer_prune_idle_seconds: 600,
+            block_sample_check_interval: 2,
+            min_age: 10,
+            node_name: hostname::get()
+                .ok()
+                .and_then(|h| h.into_string().ok())
+                .unwrap_or_else(|| "unknown".into()),
+            node_unit_name: "cardano-tracer".into(),
+            tracer_log_file: None,
+            node_kind: "auto".into(),
+            ekg_url: "http://localhost:12798/metrics".into(),
+            sync_check_interval: 15,
+            sync_check_enabled: true,
+            sync_check_threshold: 99.9,
+            local_addr: "0.0.0.0".into(),
+            local_port: 3001,
+            obfuscate_ips: vec![],
+            network: Network::Mainnet,
+            local_metrics_enabled: false,
+            local_metrics_host: "127.0.0.1".into(),
+            local_metrics_port: 14041,
+        }
+    }
+}
+
+impl AppSettings {
+    pub fn network_config(&self) -> NetworkConfig {
+        self.network.config()
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.block_sample_check_interval == 0 {
+            bail!("block_sample_check_interval must be >= 1");
+        }
+        if self.api_request_timeout_ms == 0 {
+            bail!("api_request_timeout_ms must be >= 1");
+        }
+        if self.peer_prune_idle_seconds < 60 {
+            bail!("peer_prune_idle_seconds must be >= 60");
+        }
+        if !(0.0..=100.0).contains(&self.sync_check_threshold) {
+            bail!("sync_check_threshold must be between 0 and 100");
+        }
+        match self.node_kind.as_str() {
+            "auto" | "haskell" | "amaru" => {}
+            other => bail!("node_kind must be auto|haskell|amaru, got {other}"),
+        }
+        if self.local_port == 0 {
+            bail!("local_port must be 1..=65535");
+        }
+        Ok(())
+    }
+}
+
+/// Optional CLI / env overrides applied after the config file.
+#[derive(Debug, Default, Clone)]
+pub struct CliOverrides {
+    pub network: Option<String>,
+    pub api_url: Option<String>,
+    pub api_key: Option<String>,
+    pub node_unit_name: Option<String>,
+    pub tracer_log_file: Option<PathBuf>,
+    pub node_kind: Option<String>,
+}
+
+/// Load settings: defaults, then optional file, then overrides (env/CLI).
+pub fn load_settings(config_path: Option<&Path>, overrides: CliOverrides) -> Result<AppSettings> {
+    let mut settings = AppSettings::default();
+    if let Some(path) = config_path {
+        apply_config_file(&mut settings, path)?;
+    }
+    apply_overrides(&mut settings, overrides)?;
+    settings.validate()?;
+    Ok(settings)
+}
+
+fn apply_overrides(settings: &mut AppSettings, o: CliOverrides) -> Result<()> {
+    if let Some(net) = o.network.as_deref() {
+        settings.network = Network::parse(net)
+            .ok_or_else(|| anyhow!("invalid network {net:?}; use mainnet|preprod|preview"))?;
+    }
+    if let Some(url) = o.api_url {
+        settings.api_url = Some(url);
+    }
+    if let Some(key) = o.api_key {
+        settings.api_key = Some(key);
+    }
+    if let Some(u) = o.node_unit_name {
+        settings.node_unit_name = u;
+    }
+    if let Some(p) = o.tracer_log_file {
+        settings.tracer_log_file = Some(p);
+    }
+    if let Some(k) = o.node_kind {
+        settings.node_kind = k;
+    }
+    Ok(())
+}
+
+pub fn apply_config_file(settings: &mut AppSettings, path: &Path) -> Result<()> {
+    if !path.is_file() {
+        bail!("config file not found: {}", path.display());
+    }
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| anyhow!("cannot read {}: {e}", path.display()))?;
+    let value = parse_config_value(&raw, path)?;
+    merge_config_value(settings, &value)?;
+    Ok(())
+}
+
+fn parse_config_value(raw: &str, path: &Path) -> Result<serde_json::Value> {
+    let suffix = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match suffix.as_str() {
+        "yaml" | "yml" => {
+            let v: serde_json::Value = serde_yaml::from_str(raw)
+                .map_err(|e| anyhow!("YAML config parse failed ({}): {e}", path.display()))?;
+            Ok(v)
+        }
+        "json" | "" => serde_json::from_str(raw)
+            .or_else(|_| serde_json::from_str(&raw.replace('\t', " ")))
+            .map_err(|e| anyhow!("JSON config parse failed ({}): {e}", path.display())),
+        other => bail!(
+            "unsupported config extension .{other}; use .json, .yaml, or .yml ({})",
+            path.display()
+        ),
+    }
+}
+
+fn merge_config_value(settings: &mut AppSettings, value: &serde_json::Value) -> Result<()> {
+    let obj = value
+        .as_object()
+        .ok_or_else(|| anyhow!("config root must be a JSON/YAML object"))?;
+
+    if let Some(v) = obj.get("api_url") {
+        settings.api_url = optional_string(v, "api_url")?;
+    }
+    if let Some(v) = obj.get("api_key") {
+        settings.api_key = optional_string(v, "api_key")?;
+    }
+    if let Some(v) = obj.get("api_srv") {
+        settings.api_srv = require_string(v, "api_srv")?;
+    }
+    if let Some(v) = obj.get("network") {
+        let s = require_string(v, "network")?;
+        settings.network = Network::parse(&s)
+            .ok_or_else(|| anyhow!("invalid network {s:?}; use mainnet|preprod|preview"))?;
+    }
+    if let Some(v) = obj.get("node_name") {
+        settings.node_name = require_string(v, "node_name")?;
+    }
+    if let Some(v) = obj.get("node_unit_name") {
+        settings.node_unit_name = require_string(v, "node_unit_name")?;
+    }
+    if let Some(v) = obj.get("tracer_log_file") {
+        settings.tracer_log_file = match v {
+            serde_json::Value::Null => None,
+            serde_json::Value::String(s) if s.is_empty() => None,
+            serde_json::Value::String(s) => Some(PathBuf::from(s)),
+            _ => bail!("tracer_log_file must be a string path or null"),
+        };
+    }
+    if let Some(v) = obj.get("node_kind") {
+        settings.node_kind = require_string(v, "node_kind")?;
+    }
+    if let Some(v) = obj.get("ekg_url") {
+        settings.ekg_url = require_string(v, "ekg_url")?;
+    }
+    if let Some(v) = obj.get("sync_check_enabled") {
+        settings.sync_check_enabled = require_bool(v, "sync_check_enabled")?;
+    }
+    if let Some(v) = obj.get("sync_check_interval") {
+        settings.sync_check_interval = require_u64(v, "sync_check_interval")?;
+    }
+    if let Some(v) = obj.get("sync_check_threshold") {
+        settings.sync_check_threshold = require_f64(v, "sync_check_threshold")?;
+    }
+    if let Some(v) = obj.get("local_addr") {
+        settings.local_addr = require_string(v, "local_addr")?;
+    }
+    if let Some(v) = obj.get("local_port") {
+        let n = require_u64(v, "local_port")?;
+        if n == 0 || n > 65535 {
+            bail!("local_port must be 1..=65535, got {n}");
+        }
+        settings.local_port = n as u16;
+    }
+    if let Some(v) = obj.get("obfuscate_ips") {
+        settings.obfuscate_ips = require_string_list(v, "obfuscate_ips")?;
+    }
+    if let Some(v) = obj.get("api_request_timeout_ms") {
+        settings.api_request_timeout_ms = require_u64(v, "api_request_timeout_ms")?;
+    }
+    if let Some(v) = obj.get("api_request_retries") {
+        settings.api_request_retries = require_u64(v, "api_request_retries")? as u32;
+    }
+    if let Some(v) = obj.get("peer_event_stable_seconds") {
+        settings.peer_event_stable_seconds = require_u64(v, "peer_event_stable_seconds")?;
+    }
+    if let Some(v) = obj.get("peer_signal_ttl_seconds") {
+        settings.peer_signal_ttl_seconds = require_u64(v, "peer_signal_ttl_seconds")?;
+    }
+    if let Some(v) = obj.get("peer_prune_idle_seconds") {
+        settings.peer_prune_idle_seconds = require_u64(v, "peer_prune_idle_seconds")?;
+    }
+    if let Some(v) = obj.get("block_sample_check_interval") {
+        settings.block_sample_check_interval = require_u64(v, "block_sample_check_interval")?;
+    }
+    if let Some(v) = obj.get("min_age") {
+        settings.min_age = require_u64(v, "min_age")?;
+    }
+    if let Some(v) = obj.get("local_metrics_enabled") {
+        settings.local_metrics_enabled = require_bool(v, "local_metrics_enabled")?;
+    }
+    // Installers emit local_metrics_bind; accept host alias too.
+    if let Some(v) = obj
+        .get("local_metrics_bind")
+        .or_else(|| obj.get("local_metrics_host"))
+    {
+        settings.local_metrics_host = require_string(v, "local_metrics_bind")?;
+    }
+    if let Some(v) = obj.get("local_metrics_port") {
+        let n = require_u64(v, "local_metrics_port")?;
+        if n == 0 || n > 65535 {
+            bail!("local_metrics_port must be 1..=65535, got {n}");
+        }
+        settings.local_metrics_port = n as u16;
+    }
+    Ok(())
+}
+
+fn optional_string(v: &serde_json::Value, field: &str) -> Result<Option<String>> {
+    match v {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::String(s) if s.is_empty() => Ok(None),
+        serde_json::Value::String(s) => Ok(Some(s.clone())),
+        _ => bail!("{field} must be a string or null"),
+    }
+}
+
+fn require_string(v: &serde_json::Value, field: &str) -> Result<String> {
+    v.as_str()
+        .map(|s| s.to_string())
+        .ok_or_else(|| anyhow!("{field} must be a string"))
+}
+
+fn require_bool(v: &serde_json::Value, field: &str) -> Result<bool> {
+    v.as_bool()
+        .ok_or_else(|| anyhow!("{field} must be a boolean"))
+}
+
+fn require_u64(v: &serde_json::Value, field: &str) -> Result<u64> {
+    v.as_u64()
+        .or_else(|| v.as_i64().filter(|n| *n >= 0).map(|n| n as u64))
+        .ok_or_else(|| anyhow!("{field} must be a non-negative integer"))
+}
+
+fn require_f64(v: &serde_json::Value, field: &str) -> Result<f64> {
+    v.as_f64()
+        .or_else(|| v.as_i64().map(|n| n as f64))
+        .ok_or_else(|| anyhow!("{field} must be a number"))
+}
+
+fn require_string_list(v: &serde_json::Value, field: &str) -> Result<Vec<String>> {
+    let arr = v
+        .as_array()
+        .ok_or_else(|| anyhow!("{field} must be an array of strings"))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        out.push(
+            item.as_str()
+                .map(|s| s.to_string())
+                .ok_or_else(|| anyhow!("{field} entries must be strings"))?,
+        );
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn file_then_cli_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let mut f = std::fs::File::create(&path).unwrap();
+        write!(
+            f,
+            r#"{{
+              "network": "preprod",
+              "api_key": "from-file",
+              "local_port": 4001,
+              "obfuscate_ips": [],
+              "sync_check_enabled": false,
+              "node_kind": "amaru",
+              "local_metrics_enabled": true,
+              "local_metrics_bind": "127.0.0.1",
+              "tracer_log_file": null
+            }}"#
+        )
+        .unwrap();
+
+        let settings = load_settings(
+            Some(&path),
+            CliOverrides {
+                api_key: Some("from-cli".into()),
+                network: Some("preview".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(settings.api_key.as_deref(), Some("from-cli"));
+        assert_eq!(settings.network, Network::Preview);
+        assert_eq!(settings.local_port, 4001);
+        assert!(!settings.sync_check_enabled);
+        assert_eq!(settings.node_kind, "amaru");
+        assert!(settings.local_metrics_enabled);
+        assert!(settings.tracer_log_file.is_none());
+        assert!(settings.obfuscate_ips.is_empty());
+    }
+
+    #[test]
+    fn yaml_config_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        std::fs::write(
+            &path,
+            "network: preview\nlocal_port: 3000\nobfuscate_ips: [\"10.0.0.1\"]\n",
+        )
+        .unwrap();
+        let settings = load_settings(Some(&path), CliOverrides::default()).unwrap();
+        assert_eq!(settings.network, Network::Preview);
+        assert_eq!(settings.local_port, 3000);
+        assert_eq!(settings.obfuscate_ips, vec!["10.0.0.1".to_string()]);
+    }
+
+    #[test]
+    fn invalid_network_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bad.json");
+        std::fs::write(&path, r#"{"network":"testnet"}"#).unwrap();
+        let err = load_settings(Some(&path), CliOverrides::default()).unwrap_err();
+        assert!(err.to_string().contains("network"));
+    }
+}

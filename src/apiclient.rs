@@ -4,12 +4,14 @@ use crate::blocksample::BlockSample;
 use crate::config::AppSettings;
 use crate::discovery::EndpointPool;
 use crate::events::PeerEventChangeType;
+use crate::ip_obfuscate::obfuscate_addr;
 use crate::peer::{CloseReason, EventRole, PeerDirection};
 use crate::peer_tracker::PeerReport;
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use tracing::{debug, warn};
+use std::collections::HashMap;
+use tracing::{debug, info, warn};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PeerEventRequest {
@@ -44,18 +46,25 @@ pub struct PeerEventRequest {
 }
 
 impl PeerEventRequest {
-    pub fn from_report(report: &PeerReport) -> Self {
+    pub fn from_report(report: &PeerReport, obfuscate_ips: &[String]) -> Self {
+        let duplex = matches!(
+            (report.peer.state_inbound, report.peer.state_outbound),
+            (
+                crate::peer::PeerState::Warm | crate::peer::PeerState::Hot,
+                crate::peer::PeerState::Warm | crate::peer::PeerState::Hot
+            )
+        ) || report.peer.duplex;
         Self {
             at: report.at,
             direction: report.direction.as_str().to_string(),
-            local_addr: report.peer.local_addr.clone(),
+            local_addr: obfuscate_addr(&report.peer.local_addr, obfuscate_ips),
             local_port: report.peer.local_port,
-            remote_addr: report.peer.remote_addr.clone(),
+            remote_addr: obfuscate_addr(&report.peer.remote_addr, obfuscate_ips),
             remote_port: report.remote_port,
             change_type: report.change_type.as_str().to_string(),
             last_seen: report.peer.last_signal.unwrap_or(report.at),
             last_state: report.state.clone(),
-            duplex: false,
+            duplex,
             n2n_version: report.peer.n2n_version,
             diffusion_mode: report.peer.diffusion_mode.clone(),
             peer_sharing: report.peer.peer_sharing.clone(),
@@ -130,9 +139,10 @@ impl ApiClient {
         }
         headers.insert(
             "X-Hostname",
-            self.settings.node_name.parse().unwrap_or_else(|_| {
-                reqwest::header::HeaderValue::from_static("unknown")
-            }),
+            self.settings
+                .node_name
+                .parse()
+                .unwrap_or_else(|_| reqwest::header::HeaderValue::from_static("unknown")),
         );
         headers
     }
@@ -180,7 +190,14 @@ impl ApiClient {
     }
 
     pub async fn submit_blocksample(&mut self, sample: &BlockSample) -> Result<()> {
-        let _: serde_json::Value = self.post_json("submit/blocksample", sample).await?;
+        let mut payload = sample.clone();
+        let ips = &self.settings.obfuscate_ips;
+        payload.header_remote_addr = obfuscate_addr(&payload.header_remote_addr, ips);
+        payload.header2_remote_addr = obfuscate_addr(&payload.header2_remote_addr, ips);
+        payload.header3_remote_addr = obfuscate_addr(&payload.header3_remote_addr, ips);
+        payload.block_remote_addr = obfuscate_addr(&payload.block_remote_addr, ips);
+        payload.local_addr = obfuscate_addr(&payload.local_addr, ips);
+        let _: serde_json::Value = self.post_json("submit/blocksample", &payload).await?;
         Ok(())
     }
 
@@ -188,12 +205,16 @@ impl ApiClient {
         if !report.change_type.reportable() && report.event_role == EventRole::Temperature {
             return Ok(());
         }
-        let body = PeerEventRequest::from_report(report);
+        let body = PeerEventRequest::from_report(report, &self.settings.obfuscate_ips);
         let _: serde_json::Value = self.post_json("submit/peerevent", &body).await?;
         Ok(())
     }
 
-    pub async fn submit_clientinfo(&mut self, node_version: &str, client_version: &str) -> Result<()> {
+    pub async fn submit_clientinfo(
+        &mut self,
+        node_version: &str,
+        client_version: &str,
+    ) -> Result<()> {
         let body = ClientInfoRequest {
             node_version: node_version.to_string(),
             client_version: client_version.to_string(),
@@ -208,10 +229,7 @@ impl ApiClient {
             pool_id_bech32: &'a str,
         }
         let resp: RegistrationChallengeResponse = self
-            .post_json(
-                "registration/calidus/challenge",
-                &Req { pool_id_bech32 },
-            )
+            .post_json("registration/calidus/challenge", &Req { pool_id_bech32 })
             .await?;
         Ok(resp.challenge)
     }
@@ -237,9 +255,7 @@ impl ApiClient {
             )
             .await?;
         if value.is_null() {
-            return Err(anyhow!(
-                "Calidus registration returned null response body"
-            ));
+            return Err(anyhow!("Calidus registration returned null response body"));
         }
         let resp: SubmitSignedChallengeResponse = serde_json::from_value(value)
             .map_err(|e| anyhow!("Calidus registration response parse failed: {e}"))?;
@@ -255,6 +271,116 @@ impl ApiClient {
     pub async fn refresh_endpoints(&mut self) -> Result<()> {
         self.pool.refresh().await
     }
+
+    pub async fn request_ip_proof(&mut self, family: &str) -> Result<IpProofResponse> {
+        if family != "v4" && family != "v6" {
+            return Err(anyhow!("family must be 'v4' or 'v6'"));
+        }
+        let endpoint = self.pool.ensure_ready().await?;
+        let base = endpoint.base_url.clone();
+        let url = format!("{base}registration/ip/proof");
+        let local_address = if family == "v4" { "0.0.0.0" } else { "::" };
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(
+                self.settings.api_request_timeout_ms,
+            ))
+            .local_address(local_address.parse().ok())
+            .build()?;
+        let mut headers = self.headers();
+        headers.insert("X-Api-Key", "".parse().unwrap());
+        let resp = http.post(&url).headers(headers).send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("IP proof HTTP {status}: {text}"));
+        }
+        Ok(resp.json().await?)
+    }
+
+    pub async fn collect_ip_proofs(&mut self) -> HashMap<String, IpProofResponse> {
+        let mut proofs = HashMap::new();
+        for family in ["v4", "v6"] {
+            match self.request_ip_proof(family).await {
+                Ok(proof) => {
+                    info!(family, ip = ?proof.ip, "IP proof accepted");
+                    proofs.insert(family.to_string(), proof);
+                }
+                Err(e) => {
+                    warn!(family, error = %e, "IP proof unavailable");
+                }
+            }
+        }
+        proofs
+    }
+
+    pub async fn clientip_registration(
+        &mut self,
+        force: bool,
+        update_ip: bool,
+        proof_tokens: Option<Vec<String>>,
+    ) -> Result<IpRegistrationResponse> {
+        #[derive(Serialize)]
+        struct Body {
+            proof_tokens: Vec<String>,
+        }
+        let endpoint = self.pool.ensure_ready().await?;
+        let base = endpoint.base_url.clone();
+        let url = format!("{base}registration/ip");
+        let mut headers = self.headers();
+        headers.insert("X-Force-Renewal", force.to_string().parse().unwrap());
+        headers.insert("X-Update-Ip", update_ip.to_string().parse().unwrap());
+
+        let req = self.http.post(&url).headers(headers);
+        let resp = if let Some(tokens) = proof_tokens.filter(|t| !t.is_empty()) {
+            req.json(&Body {
+                proof_tokens: tokens,
+            })
+            .send()
+            .await?
+        } else {
+            // Legacy: empty body binds the single observed source IP.
+            req.send().await?
+        };
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("IP registration HTTP {status}: {text}"));
+        }
+        Ok(resp.json().await?)
+    }
+
+    /// Dual-stack register: collect proofs, then submit. Falls back to legacy.
+    pub async fn register_ip(
+        &mut self,
+        force: bool,
+        update_ip: bool,
+    ) -> Result<(
+        IpRegistrationResponse,
+        HashMap<String, IpProofResponse>,
+        bool,
+    )> {
+        let proofs = self.collect_ip_proofs().await;
+        let tokens: Vec<String> = ["v4", "v6"]
+            .iter()
+            .filter_map(|f| proofs.get(*f).map(|p| p.token.clone()))
+            .collect();
+        if tokens.is_empty() {
+            warn!("No IP proofs collected; falling back to legacy single-stack registration");
+            let response = self.clientip_registration(force, update_ip, None).await?;
+            return Ok((response, proofs, true));
+        }
+        if update_ip && tokens.len() < 2 {
+            info!("update-ip with a single proof; other family may still 401 until both succeed");
+        }
+        let response = self
+            .clientip_registration(force, update_ip, Some(tokens))
+            .await?;
+        Ok((response, proofs, false))
+    }
+
+    pub fn selected_base_url(&self) -> Option<String> {
+        self.pool.current().map(|e| e.base_url.clone())
+    }
 }
 
 // Keep enums referenced for serde stability / future payload builders.
@@ -268,7 +394,11 @@ fn _touch_enums() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::blocksample::BlockSample;
     use crate::load_testdata_json;
+    use crate::peer::{EventRole, PeerDirection, PeerState};
+    use crate::peer_tracker::{Peer, PeerReport};
+    use chrono::Utc;
 
     #[test]
     fn api_fixture_shapes() {
@@ -295,5 +425,80 @@ mod tests {
         let null_field: SubmitSignedChallengeResponse =
             serde_json::from_value(serde_json::json!({"apikey": null})).unwrap();
         assert!(null_field.apikey.is_none());
+    }
+
+    #[test]
+    fn outbound_privacy_at_payload_boundary() {
+        let allow = vec!["203.0.113.10".to_string()];
+        let sample = BlockSample {
+            block_hash: "abc".into(),
+            block_number: 1,
+            block_size: 10,
+            block_g: 0.1,
+            slot: 1,
+            slot_time: "2026-01-01T00:00:00Z".into(),
+            header_remote_addr: "10.1.2.3".into(),
+            header_remote_port: 3001,
+            header2_remote_addr: "fd12:3456:789a::1".into(),
+            header2_remote_port: 3001,
+            header3_remote_addr: "203.0.113.10".into(),
+            header3_remote_port: 3001,
+            header_delta: 1,
+            block_remote_addr: "192.168.0.5".into(),
+            block_remote_port: 3001,
+            block_request_delta: 1,
+            block_response_delta: 1,
+            block_adopt_delta: 1,
+            local_addr: "127.0.0.1".into(),
+            local_port: 3001,
+            magic: 1,
+        };
+        let mut payload = sample.clone();
+        payload.header_remote_addr = obfuscate_addr(&payload.header_remote_addr, &allow);
+        payload.header2_remote_addr = obfuscate_addr(&payload.header2_remote_addr, &allow);
+        payload.header3_remote_addr = obfuscate_addr(&payload.header3_remote_addr, &allow);
+        payload.block_remote_addr = obfuscate_addr(&payload.block_remote_addr, &allow);
+        payload.local_addr = obfuscate_addr(&payload.local_addr, &allow);
+        assert_eq!(payload.header_remote_addr, "0.0.0.0");
+        assert_eq!(payload.header2_remote_addr, "0.0.0.0");
+        assert_eq!(payload.header3_remote_addr, "0.0.0.0");
+        assert_eq!(payload.block_remote_addr, "0.0.0.0");
+        assert_eq!(payload.local_addr, "0.0.0.0");
+
+        let report = PeerReport {
+            peer: Peer {
+                ns: None,
+                local_addr: "10.0.0.2".into(),
+                local_port: 3001,
+                remote_addr: "fd00::beef".into(),
+                remote_port: 3001,
+                state_inbound: PeerState::Hot,
+                state_outbound: PeerState::Hot,
+                duplex: true,
+                n2n_version: None,
+                diffusion_mode: None,
+                peer_sharing: None,
+                peras_support: None,
+                first_seen: None,
+                last_signal: None,
+                last_updated: Utc::now(),
+            },
+            direction: PeerDirection::Outbound,
+            change_type: PeerEventChangeType::ColdWarm,
+            state: "Hot".into(),
+            at: Utc::now(),
+            remote_port: 3001,
+            event_role: EventRole::Temperature,
+            node_generation: 1,
+            session_id: None,
+            close_reason: None,
+            we_dialed: Some(true),
+        };
+        let body = PeerEventRequest::from_report(&report, &allow);
+        assert_eq!(body.local_addr, "0.0.0.0");
+        assert_eq!(body.remote_addr, "0.0.0.0");
+        assert!(body.duplex);
+        assert_eq!(body.we_dialed, Some(true));
+        assert_eq!(body.direction, "outbound");
     }
 }

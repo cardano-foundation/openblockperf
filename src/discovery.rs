@@ -236,7 +236,59 @@ mod tests {
             health_url("edge.example", 443, "preprod"),
             "https://edge.example:443/preprod/api/health"
         );
-        assert_eq!(override_base_url("https://api.example/v0"), "https://api.example/v0/");
+        assert_eq!(
+            override_base_url("https://api.example/v0"),
+            "https://api.example/v0/"
+        );
         assert_eq!(normalize_host("host.example."), "host.example");
+    }
+
+    #[tokio::test]
+    async fn explicit_api_url_override_skips_srv() {
+        let mut settings = AppSettings::default();
+        settings.api_url = Some("https://staging.example.test/mainnet/api/v0".into());
+        let endpoints = discover_endpoints(&settings).await.unwrap();
+        assert_eq!(endpoints.len(), 1);
+        assert_eq!(
+            endpoints[0].base_url,
+            "https://staging.example.test/mainnet/api/v0/"
+        );
+    }
+
+    #[tokio::test]
+    async fn failover_advances_index_then_exhausts_in_cli_mode() {
+        let settings = AppSettings::default();
+        let mut pool = EndpointPool {
+            endpoints: vec![
+                EdgeEndpoint {
+                    host: Some("a.example".into()),
+                    port: Some(443),
+                    base_url: "https://a.example/mainnet/api/v0/".into(),
+                    rtt_ms: Some(10.0),
+                    override_url: false,
+                },
+                EdgeEndpoint {
+                    host: Some("b.example".into()),
+                    port: Some(443),
+                    base_url: "https://b.example/mainnet/api/v0/".into(),
+                    rtt_ms: Some(20.0),
+                    override_url: false,
+                },
+            ],
+            index: 0,
+            service_mode: false,
+            settings,
+            last_refresh: Instant::now(),
+        };
+        let next = pool
+            .failover_from("https://a.example/mainnet/api/v0/")
+            .await
+            .unwrap();
+        assert_eq!(next.host.as_deref(), Some("b.example"));
+        let err = pool
+            .failover_from("https://b.example/mainnet/api/v0/")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("exhausted"));
     }
 }

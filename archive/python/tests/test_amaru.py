@@ -18,7 +18,7 @@ from openblockperf.errors import UnknowEventNameSpaceError
 from openblockperf.models.peer import CloseReason, EventRole, PeerState
 from openblockperf.peer_tracker import PeerTracker
 
-_TESTDATA = Path(__file__).resolve().parents[1] / "testdata"
+_TESTDATA = Path(__file__).resolve().parents[3] / "testdata"
 
 
 def _line(
