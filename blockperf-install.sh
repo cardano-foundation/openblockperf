@@ -94,6 +94,8 @@ PURGE_CONFIG="false"  # true to remove CONFIG_FILE on --remove
 CLI_USER_CONTEXT=""   # set by --user-context <username> (overrides SERVICE_USER from env)
 CLI_NODE_UNIT_NAME="" # set by --node-unit-name <unit>
 CLI_TRACER_LOG_FILE="" # set by --tracer-log-file <path>
+CLI_LOGFILE_HOST_FILTER="" # set by --logfile-host-filter
+CLI_NODE_SYSTEMD_UNIT=""   # set by --node-systemd-unit
 CLI_NODE_CONFIG=""    # set by --node-config <path>
 CLI_NETWORK=""        # set by --network mainnet|preprod|preview
 CLI_NODE_NAME=""      # set by --node-name <name>
@@ -386,9 +388,12 @@ Options:
   --tracer-log-file <path>
                  Optional path to a cardano-tracer / node JSON logfile. If set,
                  openblockperf reads this file (with rotation follow) instead of
-                 journald. In logfile mode, config node_unit_name becomes a line
-                 filter (installer proposes the JSON "host" field, or empty).
-                 Same as TRACER_LOG_FILE=...
+                 journald. Prefer logfile_host_filter for the JSON host filter
+                 (node_unit_name stays the journal unit). Same as TRACER_LOG_FILE=...
+  --logfile-host-filter <str>
+                 File-mode host/content filter (empty accepts all lines).
+  --node-systemd-unit <unit>
+                 Cardano/Amaru node systemd unit (discovery; independent of journal unit).
   --network mainnet|preprod|preview
                  Cardano network. Skips genesis-based detection. Same as NETWORK=...
   --node-name <name>
@@ -575,6 +580,63 @@ obp_managed_cleanup_paths() {
     echo "${PREV_SERVICE_FILE}"
     echo "${INSTALL_DIR}/venv"
 }
+
+obp_delegate_update() {
+    local args=(update --install-dir "${INSTALL_DIR}")
+    if [[ "${DRY_RUN:-false}" == "true" ]]; then
+        args+=(--check)
+    else
+        args+=(--yes)
+    fi
+    if [[ -n "${RELEASE_VERSION:-}" ]]; then
+        args+=(--version "${RELEASE_VERSION}")
+    fi
+    if [[ -n "${LOCAL_BINARY:-}" ]]; then
+        local arts
+        arts="$(mktemp -d)"
+        cp -a "${LOCAL_BINARY}" "${arts}/blockperf"
+        args+=(--local-artifact-dir "${arts}" --allow-replace-local)
+        # shellcheck disable=SC2064
+        trap "rm -rf '${arts}'" RETURN
+    fi
+    [[ -x "${BIN_PATH}" ]] || die "No runnable ${BIN_PATH}; install or set LOCAL_BINARY first"
+    ok "Delegating to: ${BIN_PATH} ${args[*]}"
+    "${BIN_PATH}" "${args[@]}"
+}
+
+obp_delegate_init() {
+    local args=(init --install-dir "${INSTALL_DIR}" --yes)
+    if [[ "${DRY_RUN:-false}" == "true" ]]; then
+        args+=(--dry-run)
+    fi
+    if [[ -n "${LOCAL_BINARY:-}" ]]; then
+        args+=(--local-build)
+    fi
+    if [[ -n "${CLI_NODE_KIND:-${NODE_KIND:-}}" ]]; then
+        args+=(--node-kind "${CLI_NODE_KIND:-${NODE_KIND}}")
+    fi
+    if [[ -n "${CLI_TRACER_LOG_FILE:-${TRACER_LOG_FILE:-}}" ]]; then
+        args+=(--tracer-log-file "${CLI_TRACER_LOG_FILE:-${TRACER_LOG_FILE}}")
+    fi
+    if [[ -n "${CLI_NODE_UNIT_NAME:-${NODE_UNIT_NAME:-}}" ]]; then
+        args+=(--node-unit-name "${CLI_NODE_UNIT_NAME:-${NODE_UNIT_NAME}}")
+    fi
+    if [[ -n "${CLI_LOGFILE_HOST_FILTER:-${LOGFILE_HOST_FILTER:-}}" ]]; then
+        args+=(--logfile-host-filter "${CLI_LOGFILE_HOST_FILTER:-${LOGFILE_HOST_FILTER}}")
+    fi
+    if [[ -n "${CLI_NODE_SYSTEMD_UNIT:-${NODE_SYSTEMD_UNIT:-}}" ]]; then
+        args+=(--node-systemd-unit "${CLI_NODE_SYSTEMD_UNIT:-${NODE_SYSTEMD_UNIT}}")
+    fi
+    if [[ -n "${SERVICE_USER:-}" ]]; then
+        args+=(--service-user "${SERVICE_USER}")
+    fi
+    if [[ -n "${SERVICE_GROUP:-}" ]]; then
+        args+=(--service-group "${SERVICE_GROUP}")
+    fi
+    [[ -x "${BIN_PATH}" ]] || die "No runnable ${BIN_PATH}; bootstrap the binary first"
+    ok "Delegating setup to: ${BIN_PATH} ${args[*]}"
+    "${BIN_PATH}" "${args[@]}"
+}
 # --- end blockperf-install-common ---
 
 
@@ -605,6 +667,16 @@ parse_args() {
             --tracer-log-file)
                 [[ $# -ge 2 ]] || die "--tracer-log-file requires a logfile path"
                 CLI_TRACER_LOG_FILE="$2"
+                shift 2
+                ;;
+            --logfile-host-filter)
+                [[ $# -ge 2 ]] || die "--logfile-host-filter requires a string"
+                CLI_LOGFILE_HOST_FILTER="$2"
+                shift 2
+                ;;
+            --node-systemd-unit)
+                [[ $# -ge 2 ]] || die "--node-systemd-unit requires a systemd unit name"
+                CLI_NODE_SYSTEMD_UNIT="$2"
                 shift 2
                 ;;
             --network)
@@ -1897,56 +1969,32 @@ get_pypi_summary_text() {
 }
 
 update_package_only_mode() {
-    [[ -x "${BIN_PATH}" || -n "${LOCAL_BINARY}" ]] || die "No binary at ${BIN_PATH}. Install first before using --update (or set LOCAL_BINARY)."
-
-    # --update skips resolve_service_identity; infer owner of the venv for pip (same as install-time cache issue).
-    if [[ -z "${SERVICE_USER}" ]]; then
-        SERVICE_USER="$(stat -c '%U' "${VENV_DIR}" 2>/dev/null || true)"
-    fi
-    if [[ -z "${SERVICE_GROUP}" ]] && [[ -n "${SERVICE_USER}" ]]; then
-        SERVICE_GROUP="$(id -gn "${SERVICE_USER}" 2>/dev/null || true)"
-    fi
-    [[ -n "${SERVICE_USER}" && "${SERVICE_USER}" != "root" ]] \
-        || die "Could not determine a non-root user for pip (set SERVICE_USER= or fix ownership of ${VENV_DIR})."
-
-    local current_version latest_version summary
-    current_version="$(get_current_installed_package_version || true)"
-    latest_version="$(get_latest_pypi_package_version || true)"
-    summary="$(get_pypi_summary_text || true)"
-
+    # Phase 4: Bash bootstraps a runnable binary if needed, then delegates to
+    # `blockperf update` (shared path for interactive / unattended / --update).
     echo
     echo -e "${BOLD}OpenBlockPerf Package Update${NC}"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     printf "  %-20s %s\n" "Installer version:" "${INSTALLER_VERSION}"
-    printf "  %-20s %s\n" "Currently installed:" "${current_version:-unknown}"
-    printf "  %-20s %s\n" "Latest on PyPI:" "${latest_version:-unknown}"
-    if [[ -n "${summary}" ]]; then
-        printf "  %-20s %s\n" "Release info:" "${summary}"
-    fi
+    printf "  %-20s %s\n" "Binary:" "${BIN_PATH}"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     echo
 
+    if [[ ! -x "${BIN_PATH}" ]]; then
+        ok "No runnable binary yet; bootstrapping from release or LOCAL_BINARY..."
+        obp_install_release_or_local_binary
+        obp_remove_legacy_venv
+        obp_write_wrapper
+    fi
+
     if [[ "${DRY_RUN}" == "true" ]]; then
-        ok "Preview-only run complete for --update. No package changes applied."
+        obp_delegate_update
+        ok "Preview-only (--check) complete for --update."
         return 0
     fi
 
-    if [[ -n "${current_version}" && -n "${latest_version}" && "${current_version}" == "${latest_version}" ]]; then
-        ok "openblockperf is already up to date (${current_version})."
-        return 0
-    fi
-
-    installer_step_banner 3 3 "Upgrade openblockperf in the virtual environment..."
-    confirm_or_die "Proceed with package update now?"
-    if ! obp_install_release_or_local_binary; then
-        warn "Binary update failed; attempting rollback."
-        obp_rollback_binary || true
-        die "binary update failed."
-    fi
+    confirm_or_die "Proceed with blockperf update now?"
+    obp_delegate_update
     obp_remove_legacy_venv
-    local updated_version
-    updated_version="$("${BIN_PATH}" version 2>/dev/null || true)"
-    ok "Updated blockperf binary (${updated_version:-unknown})."
     maybe_restart_service_after_update
 }
 

@@ -6,6 +6,10 @@ use openblockperf::apiclient::ApiClient;
 use openblockperf::app::{Blockperf, CLIENT_VERSION};
 use openblockperf::calidus::sign_challenge_from_skey_file;
 use openblockperf::config::{load_settings, CliOverrides};
+use openblockperf::doctor::{default_service_config_path, run_doctor, DoctorOptions};
+use openblockperf::init_cmd::{run_init, InitOptions};
+use openblockperf::install_paths::{BinaryProvenance, InstallLayout, DEFAULT_INSTALL_DIR};
+use openblockperf::update_cmd::{run_update, UpdateOptions};
 use std::path::PathBuf;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
@@ -46,6 +50,76 @@ enum Commands {
         tracer_log_file: Option<PathBuf>,
         #[arg(long, env = "OPENBLOCKPERF_NODE_KIND")]
         node_kind: Option<String>,
+        #[arg(long, env = "OPENBLOCKPERF_LOGFILE_HOST_FILTER")]
+        logfile_host_filter: Option<String>,
+        #[arg(long, env = "OPENBLOCKPERF_NODE_SYSTEMD_UNIT")]
+        node_systemd_unit: Option<String>,
+    },
+    /// Read-only local diagnostics (no registration / telemetry)
+    Doctor {
+        #[arg(long, default_value_t = 300)]
+        window: u64,
+        #[arg(long, default_value_t = 500)]
+        max_lines: usize,
+        /// Bounded live follow in seconds
+        #[arg(long)]
+        follow: Option<u64>,
+        #[arg(long, env = "OPENBLOCKPERF_NODE_UNIT_NAME")]
+        node_unit_name: Option<String>,
+        #[arg(long, env = "OPENBLOCKPERF_TRACER_LOG_FILE")]
+        tracer_log_file: Option<PathBuf>,
+        #[arg(long, env = "OPENBLOCKPERF_NODE_KIND")]
+        node_kind: Option<String>,
+        #[arg(long, env = "OPENBLOCKPERF_LOGFILE_HOST_FILTER")]
+        logfile_host_filter: Option<String>,
+        #[arg(long, env = "OPENBLOCKPERF_NODE_SYSTEMD_UNIT")]
+        node_systemd_unit: Option<String>,
+    },
+    /// Interactive / unattended setup (uses doctor diagnostics)
+    Init {
+        #[arg(long, default_value = DEFAULT_INSTALL_DIR)]
+        install_dir: PathBuf,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        skip_doctor: bool,
+        #[arg(long)]
+        apply_node_logging: bool,
+        #[arg(long)]
+        service_user: Option<String>,
+        #[arg(long)]
+        service_group: Option<String>,
+        #[arg(long, env = "OPENBLOCKPERF_NODE_UNIT_NAME")]
+        node_unit_name: Option<String>,
+        #[arg(long, env = "OPENBLOCKPERF_TRACER_LOG_FILE")]
+        tracer_log_file: Option<PathBuf>,
+        #[arg(long, env = "OPENBLOCKPERF_NODE_KIND")]
+        node_kind: Option<String>,
+        #[arg(long, env = "OPENBLOCKPERF_LOGFILE_HOST_FILTER")]
+        logfile_host_filter: Option<String>,
+        #[arg(long, env = "OPENBLOCKPERF_NODE_SYSTEMD_UNIT")]
+        node_systemd_unit: Option<String>,
+        /// Record provenance as local-build (installer LOCAL_BINARY path)
+        #[arg(long)]
+        local_build: bool,
+    },
+    /// Upgrade the managed binary (shared path for shell --update)
+    Update {
+        #[arg(long, default_value = DEFAULT_INSTALL_DIR)]
+        install_dir: PathBuf,
+        #[arg(long)]
+        check: bool,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        version: Option<String>,
+        /// Directory with local release-shaped artifacts (tar.gz + SHA256SUMS or blockperf)
+        #[arg(long)]
+        local_artifact_dir: Option<PathBuf>,
+        #[arg(long)]
+        allow_replace_local: bool,
     },
     /// Register via Calidus challenge signing
     RegisterCalidus {
@@ -63,6 +137,26 @@ enum Commands {
     },
 }
 
+fn overrides_from(
+    cli: &Cli,
+    node_unit_name: Option<String>,
+    tracer_log_file: Option<PathBuf>,
+    node_kind: Option<String>,
+    logfile_host_filter: Option<String>,
+    node_systemd_unit: Option<String>,
+) -> CliOverrides {
+    CliOverrides {
+        network: cli.network.clone(),
+        api_url: cli.api_url.clone(),
+        api_key: cli.api_key.clone(),
+        node_unit_name,
+        tracer_log_file,
+        node_kind,
+        logfile_host_filter,
+        node_systemd_unit,
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -71,33 +165,89 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
 
-    let overrides = CliOverrides {
-        network: cli.network.clone(),
-        api_url: cli.api_url.clone(),
-        api_key: cli.api_key.clone(),
-        node_unit_name: match &cli.command {
-            Commands::Run { node_unit_name, .. } => node_unit_name.clone(),
-            _ => None,
-        },
-        tracer_log_file: match &cli.command {
-            Commands::Run {
-                tracer_log_file, ..
-            } => tracer_log_file.clone(),
-            _ => None,
-        },
-        node_kind: match &cli.command {
-            Commands::Run { node_kind, .. } => node_kind.clone(),
-            _ => None,
-        },
-    };
-
-    let settings = load_settings(cli.config.as_deref(), overrides)?;
-
-    match cli.command {
+    match &cli.command {
         Commands::Version => {
             println!("openblockperf {CLIENT_VERSION}");
-            Ok(())
+            return Ok(());
         }
+        Commands::Update {
+            install_dir,
+            check,
+            yes,
+            version,
+            local_artifact_dir,
+            allow_replace_local,
+        } => {
+            return run_update(UpdateOptions {
+                install_dir: install_dir.clone(),
+                check_only: *check,
+                yes: *yes,
+                version: version.clone(),
+                local_artifact_dir: local_artifact_dir.clone(),
+                allow_replace_local: *allow_replace_local,
+                github_repo: "cardano-foundation/openblockperf".into(),
+                skip_version_smoke: false,
+            })
+            .await;
+        }
+        _ => {}
+    }
+
+    let (node_unit_name, tracer_log_file, node_kind, logfile_host_filter, node_systemd_unit) =
+        match &cli.command {
+            Commands::Run {
+                node_unit_name,
+                tracer_log_file,
+                node_kind,
+                logfile_host_filter,
+                node_systemd_unit,
+            }
+            | Commands::Doctor {
+                node_unit_name,
+                tracer_log_file,
+                node_kind,
+                logfile_host_filter,
+                node_systemd_unit,
+                ..
+            }
+            | Commands::Init {
+                node_unit_name,
+                tracer_log_file,
+                node_kind,
+                logfile_host_filter,
+                node_systemd_unit,
+                ..
+            } => (
+                node_unit_name.clone(),
+                tracer_log_file.clone(),
+                node_kind.clone(),
+                logfile_host_filter.clone(),
+                node_systemd_unit.clone(),
+            ),
+            _ => (None, None, None, None, None),
+        };
+
+    let config_path = cli.config.clone().or_else(|| {
+        matches!(cli.command, Commands::Doctor { .. } | Commands::Run { .. })
+            .then(|| {
+                let p = default_service_config_path();
+                p.is_file().then_some(p)
+            })
+            .flatten()
+    });
+
+    let overrides = overrides_from(
+        &cli,
+        node_unit_name,
+        tracer_log_file,
+        node_kind,
+        logfile_host_filter,
+        node_systemd_unit,
+    );
+    let settings = load_settings(config_path.as_deref(), overrides)?;
+
+    match cli.command {
+        Commands::Version | Commands::Update { .. } => unreachable!(),
         Commands::Run { .. } => {
             info!(
                 network = settings.network.as_str(),
@@ -105,6 +255,76 @@ async fn main() -> Result<()> {
                 "starting blockperf"
             );
             Blockperf::new(settings).start().await
+        }
+        Commands::Doctor {
+            window,
+            max_lines,
+            follow,
+            ..
+        } => {
+            let report = run_doctor(
+                &settings,
+                DoctorOptions {
+                    window_secs: window,
+                    max_lines,
+                    follow_secs: follow,
+                    force_file: None,
+                },
+            )
+            .await?;
+            report.print_human();
+            Ok(())
+        }
+        Commands::Init {
+            install_dir,
+            yes,
+            dry_run,
+            skip_doctor,
+            apply_node_logging,
+            service_user,
+            service_group,
+            local_build,
+            node_unit_name,
+            tracer_log_file,
+            node_kind,
+            logfile_host_filter,
+            node_systemd_unit,
+            ..
+        } => {
+            let mut init_opts = InitOptions {
+                install_dir,
+                yes,
+                dry_run,
+                skip_doctor,
+                apply_node_logging,
+                node_unit_name,
+                tracer_log_file,
+                node_kind,
+                logfile_host_filter,
+                node_systemd_unit,
+                network: cli.network.clone(),
+                api_key: cli.api_key.clone(),
+                binary_source: if local_build {
+                    BinaryProvenance::LocalBuild
+                } else {
+                    BinaryProvenance::OfficialRelease
+                },
+                binary_version: CLIENT_VERSION.to_string(),
+                ..Default::default()
+            };
+            if let Some(u) = service_user {
+                init_opts.service_user = u;
+            }
+            if let Some(g) = service_group {
+                init_opts.service_group = g;
+            }
+            // Prefer existing install config when --config omitted.
+            let mut settings = settings;
+            let layout = InstallLayout::from_install_dir(&init_opts.install_dir);
+            if cli.config.is_none() && layout.config_file.is_file() {
+                openblockperf::config::apply_config_file(&mut settings, &layout.config_file)?;
+            }
+            run_init(settings, init_opts).await
         }
         Commands::RegisterCalidus {
             pool_id,

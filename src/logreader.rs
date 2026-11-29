@@ -263,18 +263,30 @@ impl NodeLogReader for FileLogReader {
 
 pub fn make_log_reader(
     tracer_log_file: Option<&Path>,
-    node_unit_name: &str,
+    journal_unit: &str,
+    logfile_host_filter: &str,
 ) -> Box<dyn NodeLogReader> {
     if let Some(path) = tracer_log_file {
-        let filter = if node_unit_name.is_empty() {
+        let filter = if logfile_host_filter.is_empty() {
             None
         } else {
-            Some(node_unit_name.to_string())
+            Some(logfile_host_filter.to_string())
         };
         Box::new(FileLogReader::new(path, filter))
     } else {
-        Box::new(JournalCtlLogReader::new(node_unit_name))
+        Box::new(JournalCtlLogReader::new(journal_unit))
     }
+}
+
+/// Convenience from [`crate::config::AppSettings`].
+pub fn make_log_reader_from_settings(
+    settings: &crate::config::AppSettings,
+) -> Box<dyn NodeLogReader> {
+    make_log_reader(
+        settings.tracer_log_file.as_deref(),
+        &settings.node_unit_name,
+        &settings.logfile_host_filter,
+    )
 }
 
 /// Replay helper: scan a file for the startup marker (used in tests / offline).
@@ -410,9 +422,12 @@ mod tests {
     #[test]
     fn make_log_reader_branches_on_tracer_log_file() {
         let _journal: Box<dyn NodeLogReader> =
-            make_log_reader(None, "cardano-tracer.service");
-        let _file: Box<dyn NodeLogReader> =
-            make_log_reader(Some(Path::new("testdata/events/handshake_success.json")), "");
+            make_log_reader(None, "cardano-tracer.service", "");
+        let _file: Box<dyn NodeLogReader> = make_log_reader(
+            Some(Path::new("testdata/events/handshake_success.json")),
+            "cardano-tracer",
+            "",
+        );
     }
 
     #[tokio::test]
@@ -420,7 +435,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("n.json");
         tokio::fs::write(&path, b"").await.unwrap();
-        let mut reader = make_log_reader(Some(path.as_path()), "");
+        let mut reader = make_log_reader(Some(path.as_path()), "u", "");
         reader
             .connect()
             .await
@@ -433,7 +448,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("node.json");
         tokio::fs::write(&path, b"").await.unwrap();
-        let mut reader = make_log_reader(Some(path.as_path()), "");
+        let mut reader = make_log_reader(Some(path.as_path()), "u", "");
         reader.connect().await.unwrap();
         let mut stream = reader.read_messages();
         let mut file = tokio::fs::OpenOptions::new()
@@ -450,5 +465,34 @@ mod tests {
             .expect("item")
             .unwrap();
         assert_eq!(got["ns"], "AcceptMe");
+    }
+
+    #[tokio::test]
+    async fn make_log_reader_host_filter_skips_other_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.json");
+        tokio::fs::write(&path, b"").await.unwrap();
+        let mut reader = make_log_reader(Some(path.as_path()), "u", "keep-me");
+        reader.connect().await.unwrap();
+        let mut stream = reader.read_messages();
+        let mut file = tokio::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .await
+            .unwrap();
+        file.write_all(
+            br#"{"at":"2026-01-01T00:00:00Z","ns":"Skip","data":{},"host":"other"}
+{"at":"2026-01-01T00:00:01Z","ns":"Keep","data":{},"host":"keep-me"}
+"#,
+        )
+        .await
+        .unwrap();
+        drop(file);
+        let got = tokio::time::timeout(Duration::from_secs(3), stream.next())
+            .await
+            .expect("timeout")
+            .expect("item")
+            .unwrap();
+        assert_eq!(got["ns"], "Keep");
     }
 }

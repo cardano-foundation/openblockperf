@@ -9,14 +9,18 @@ pub mod blocksample;
 pub mod calidus;
 pub mod config;
 pub mod discovery;
+pub mod doctor;
 pub mod ekg;
 pub mod events;
+pub mod init_cmd;
+pub mod install_paths;
 #[cfg(test)]
 pub mod integration;
 pub mod ip_obfuscate;
 pub mod logreader;
 pub mod peer;
 pub mod peer_tracker;
+pub mod update_cmd;
 
 pub use config::AppSettings;
 

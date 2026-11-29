@@ -12,6 +12,10 @@
 
 ## Fresh install
 
+Shell installers remain the first-touch bootstrap (download/verify binary, then
+setup). Day-2 diagnostics and upgrades prefer the CLI; see
+[blockperf-cli-setup.md](blockperf-cli-setup.md).
+
 Haskell node:
 
 ```bash
@@ -31,6 +35,13 @@ Local binary (dev host):
 ```bash
 cargo build --release --locked
 sudo LOCAL_BINARY=./target/release/blockperf ./blockperf-install.sh --reinstall
+# or: sudo ./target/release/blockperf init --yes --local-build ...
+```
+
+After install, confirm the log source with:
+
+```bash
+sudo -u openblockperf blockperf doctor
 ```
 
 ## Python to Rust in-place upgrade
@@ -38,13 +49,13 @@ sudo LOCAL_BINARY=./target/release/blockperf ./blockperf-install.sh --reinstall
 1. Note service state: `systemctl is-enabled openblockperf` and
    `systemctl is-active openblockperf`.
 2. Keep `${INSTALL_DIR}/config.json` (API key, node settings).
-3. Run the matching installer with `--reinstall` (or `--update` once a binary
-   install already exists).
+3. Run the matching installer with `--reinstall`, or day-2
+   `sudo blockperf update --yes` (shell `--update` delegates to the same path).
 4. Confirm ExecStart points at `${INSTALL_DIR}/bin/blockperf`, not `venv/bin`.
 5. Confirm only one collector: `systemctl status openblockperf` and
    `ps aux | grep blockperf`.
-6. Confirm ingest with a known log input against staging or a local mock. A
-   green `systemctl status` alone is not enough.
+6. Confirm ingest with `blockperf doctor` and/or a known log input against
+   staging or a local mock. A green `systemctl status` alone is not enough.
 
 ### Rollback
 
@@ -63,9 +74,11 @@ successful Rust install. Rebuild from an old PyPI pin only as a last resort.
 
 ## Haskell configuration
 
-- Journal: leave `tracer_log_file` null; set `node_unit_name` to the node unit.
-- File: set `tracer_log_file` to the tracer JSON path; `node_unit_name` is a
-  line filter (often the JSON `host` field).
+- Journal: leave `tracer_log_file` null; set `node_unit_name` to the **journal**
+  unit (often `cardano-tracer.service`). Set `node_systemd_unit` to the node
+  unit for discovery (`cardano-node.service`).
+- File: set `tracer_log_file` to the tracer JSON path; set
+  `logfile_host_filter` to the JSON `host` (or empty to accept all).
 - Keep TraceOptions as documented in `blockperf-traceoptions.md`.
 - Sync gate uses EKG (`ekg_url`, `sync_check_*`).
 
@@ -89,13 +102,14 @@ blockperf steps (`header.announced`, `block.requested`, `block.received`,
 
 ## Troubleshooting: service running but no data
 
-1. `journalctl -fu openblockperf` for parse/submit errors.
-2. Confirm log source: journal unit name vs logfile path readable by the
-   service user after rotation.
-3. Confirm `api_key` and network in config (`chmod 640`, service user owned).
-4. Haskell: sync gate still closed? Check EKG replay progress.
-5. Amaru: is `amaru::blockperf=debug` enabled?
-6. Hit a mock/staging submit and compare payload shapes to fixtures under
+1. `blockperf doctor` (config error vs quiet window).
+2. `journalctl -fu openblockperf` for parse/submit errors.
+3. Confirm log source axes: `node_unit_name` (journal), `tracer_log_file` +
+   `logfile_host_filter` (file), readable by the service user after rotation.
+4. Confirm `api_key` and network in config (`chmod 640`, service user owned).
+5. Haskell: sync gate still closed? Check EKG replay progress.
+6. Amaru: is `amaru::blockperf=debug` enabled?
+7. Hit a mock/staging submit and compare payload shapes to fixtures under
    `testdata/`.
 
 ## Compatibility notes

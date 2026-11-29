@@ -203,7 +203,7 @@ cardano_node_metrics_cardano_version_patch_int 0
 
         let mut settings = settings_for(&base);
         settings.tracer_log_file = Some(log_path.clone());
-        settings.node_unit_name = String::new();
+        settings.logfile_host_filter = String::new();
         settings.sync_check_enabled = false;
         settings.ekg_url = format!("{}/metrics", server.uri());
         settings.min_age = 0;
@@ -302,7 +302,7 @@ cardano_node_metrics_cardano_version_patch_int 0
         let mut settings = settings_for(&base);
         settings.node_kind = "haskell".into();
         settings.tracer_log_file = Some(log_path.clone());
-        settings.node_unit_name = String::new();
+        settings.logfile_host_filter = String::new();
         settings.ekg_url = format!("{}/metrics", server.uri());
         settings.local_addr = "198.51.100.10".into();
         settings.local_port = 3001;
@@ -358,7 +358,7 @@ cardano_node_metrics_cardano_version_patch_int 0
         let mut settings = settings_for(&base);
         settings.node_kind = "amaru".into();
         settings.tracer_log_file = Some(log_path.clone());
-        settings.node_unit_name = String::new();
+        settings.logfile_host_filter = String::new();
         settings.ekg_url = format!("{}/metrics", server.uri());
         settings.local_addr = "0.0.0.0".into();
         settings.local_port = 3000;

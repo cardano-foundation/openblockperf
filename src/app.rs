@@ -308,6 +308,7 @@ async fn process_events(
         let mut reader: Box<dyn NodeLogReader> = make_log_reader(
             settings.tracer_log_file.as_deref(),
             &settings.node_unit_name,
+            &settings.logfile_host_filter,
         );
         match reader.connect().await {
             Ok(()) => info!("log reader connected"),

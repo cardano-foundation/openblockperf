@@ -1,0 +1,13 @@
+# Oneshot helper for openblockperf-update.timer (disabled by default).
+# Invokes the same unattended update path as `blockperf-install.sh --update`.
+
+[Unit]
+Description=OpenBlockPerf unattended binary update
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Root only for binary replace; collector User= remains unprivileged.
+ExecStart=/opt/cardano/openblockperf/bin/blockperf update --install-dir /opt/cardano/openblockperf --yes
+Nice=10

@@ -29,7 +29,13 @@ file reader selection. Journal end-to-end stays staging/relay (same collectors
 once lines arrive). Details: [acceptance-evidence.md](acceptance-evidence.md),
 [logreader.md](logreader.md).
 
+## CLI setup (Phase 4)
+
+`blockperf doctor`, `init`, and `update` live in the binary. Shell installers
+bootstrap/verify and delegate. See [blockperf-cli-setup.md](blockperf-cli-setup.md).
+
 ## Staging / relay checks
 
-Some checks need a real relay or staging API. See the acceptance evidence
-table. A green `systemctl status` alone is not enough.
+First real-relay checks for phases 1–3 should run via `blockperf doctor` and
+be recorded in the acceptance table before treating CLI init as the default
+path. A green `systemctl status` alone is not enough.

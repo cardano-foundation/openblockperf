@@ -8,8 +8,10 @@ share the same `NodeLogReader` trait in `src/logreader.rs`:
 | journald | `tracer_log_file` unset | `JournalCtlLogReader` (`journalctl -f --unit …`) |
 | logfile | `tracer_log_file` set to a path | `FileLogReader` (tail, rotate, truncate) |
 
-Selection is `make_log_reader(tracer_log_file, node_unit_name)`. Same event
-parse path for Haskell and Amaru once a line is in; only the source differs.
+Selection is `make_log_reader(tracer_log_file, journal_unit, logfile_host_filter)`.
+Same event parse path for Haskell and Amaru once a line is in; only the source
+differs. Config axes: `node_unit_name` (journal), `logfile_host_filter` (file),
+`node_systemd_unit` (node discovery for init/doctor).
 
 OpenBlockPerf does not support the pre-10.6 legacy tracing system. Use the
 new tracing system / `cardano-tracer`, or Amaru JSON traces. See
@@ -28,14 +30,14 @@ Set `tracer_log_file` to an absolute JSON logfile path (cardano-tracer file
 backend or node / Amaru file sink). The reader tails that path, follows
 rename/create and copytruncate rotation, and parses one JSON object per line.
 
-**Unit / line filter:** `node_unit_name` is a content filter (not a systemd
-lookup) when the path is set:
+**Host / line filter:** `logfile_host_filter` is the content filter when the
+path is set:
 
-- Empty `node_unit_name` → accept every JSON line (typical Amaru logfile).
+- Empty → accept every JSON line (typical Amaru logfile).
 - Otherwise: match `unit` / `syslog_identifier` fields, else require the
-  raw line to contain `node_unit_name` (often the tracer JSON `host`).
-- Do not leave a systemd unit like `cnode.service` as the filter unless that
-  string appears in each log line; otherwise every line is skipped.
+  raw line to contain the filter string (often the tracer JSON `host`).
+- Keep `node_unit_name` as the journal unit even in file mode so switching
+  transports does not scramble discovery.
 
 On connect, live tailing seeks to EOF (only new lines after start). Historical
 replay helpers still search for the startup marker

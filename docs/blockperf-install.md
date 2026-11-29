@@ -2,6 +2,10 @@
 
 This document describes how to install, reinstall, remove, and validate the OpenBlockPerf client with `blockperf-install.sh` on a **Haskell cardano-node** host (CNTools / TraceOptions).
 
+CLI diagnostics and day-2 setup/upgrade: [blockperf-cli-setup.md](blockperf-cli-setup.md)
+(`blockperf doctor` / `init` / `update`). Shell `--update` delegates to
+`blockperf update`.
+
 For **Amaru** (Rust) nodes use the dedicated script instead:
 [blockperf-install-amaru.md](blockperf-install-amaru.md) (`blockperf-install-amaru.sh`).
 
@@ -22,7 +26,7 @@ Piped or non-interactive runs (for example `curl ... | sudo bash`) have no termi
 - `--install` (default): install to a new target directory. Fails immediately if
   `${INSTALL_DIR}` already exists (before the configuration wizard).
 - `--reinstall`: replace install directory and reinstall artifacts.
-- `--update`: update only the installed `openblockperf` package in the existing
+- `--update`: bootstrap a binary if needed, then run `blockperf update` on the existing
   release binary. After a successful upgrade, interactive mode asks whether to restart
   `openblockperf.service` (with `--yes`, restart is automatic when the unit is
   already active).

@@ -6,6 +6,7 @@
 > **Production client:** Rust binary `blockperf` (crate at the repository root).
 > Python under [`archive/python/`](archive/python/) is historical reference only.
 > Upgrade guide: [`docs/upgrade-rust.md`](docs/upgrade-rust.md).
+> CLI setup (`doctor` / `init` / `update`): [`docs/blockperf-cli-setup.md`](docs/blockperf-cli-setup.md).
 
 The OpenBlockperf Client is a cli tool that collects various data points from
 a local Cardano relay node, run by a stake pool operator. If you are setting up or

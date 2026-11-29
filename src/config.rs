@@ -76,7 +76,12 @@ pub struct AppSettings {
     pub block_sample_check_interval: u64,
     pub min_age: u64,
     pub node_name: String,
+    /// Journal source unit when `tracer_log_file` is unset.
     pub node_unit_name: String,
+    /// Cardano/Amaru node systemd unit (discovery for init/doctor only).
+    pub node_systemd_unit: String,
+    /// Content filter for logfile mode. Empty = accept all lines.
+    pub logfile_host_filter: String,
     pub tracer_log_file: Option<PathBuf>,
     pub node_kind: String,
     pub ekg_url: String,
@@ -112,6 +117,8 @@ impl Default for AppSettings {
                 .and_then(|h| h.into_string().ok())
                 .unwrap_or_else(|| "unknown".into()),
             node_unit_name: "cardano-tracer".into(),
+            node_systemd_unit: String::new(),
+            logfile_host_filter: String::new(),
             tracer_log_file: None,
             node_kind: "auto".into(),
             ekg_url: "http://localhost:12798/metrics".into(),
@@ -165,6 +172,8 @@ pub struct CliOverrides {
     pub api_url: Option<String>,
     pub api_key: Option<String>,
     pub node_unit_name: Option<String>,
+    pub node_systemd_unit: Option<String>,
+    pub logfile_host_filter: Option<String>,
     pub tracer_log_file: Option<PathBuf>,
     pub node_kind: Option<String>,
 }
@@ -262,6 +271,12 @@ fn apply_overrides(settings: &mut AppSettings, o: CliOverrides) -> Result<()> {
     if let Some(u) = o.node_unit_name {
         settings.node_unit_name = u;
     }
+    if let Some(u) = o.node_systemd_unit {
+        settings.node_systemd_unit = u;
+    }
+    if let Some(f) = o.logfile_host_filter {
+        settings.logfile_host_filter = f;
+    }
     if let Some(p) = o.tracer_log_file {
         settings.tracer_log_file = Some(p);
     }
@@ -326,8 +341,16 @@ fn merge_config_value(settings: &mut AppSettings, value: &serde_json::Value) -> 
     if let Some(v) = obj.get("node_name") {
         settings.node_name = require_string(v, "node_name")?;
     }
+    let mut saw_logfile_host_filter = false;
     if let Some(v) = obj.get("node_unit_name") {
         settings.node_unit_name = require_string(v, "node_unit_name")?;
+    }
+    if let Some(v) = obj.get("node_systemd_unit") {
+        settings.node_systemd_unit = require_string(v, "node_systemd_unit")?;
+    }
+    if let Some(v) = obj.get("logfile_host_filter") {
+        settings.logfile_host_filter = require_string(v, "logfile_host_filter")?;
+        saw_logfile_host_filter = true;
     }
     if let Some(v) = obj.get("tracer_log_file") {
         settings.tracer_log_file = match v {
@@ -340,6 +363,8 @@ fn merge_config_value(settings: &mut AppSettings, value: &serde_json::Value) -> 
     if let Some(v) = obj.get("node_kind") {
         settings.node_kind = require_string(v, "node_kind")?;
     }
+    // Legacy file-mode configs stored the host filter in node_unit_name.
+    migrate_legacy_logfile_host_filter(settings, saw_logfile_host_filter);
     if let Some(v) = obj.get("ekg_url") {
         settings.ekg_url = require_string(v, "ekg_url")?;
     }
@@ -410,6 +435,31 @@ fn merge_config_value(settings: &mut AppSettings, value: &serde_json::Value) -> 
         settings.local_metrics_port = n as u16;
     }
     Ok(())
+}
+
+/// Legacy file-mode configs put the JSON `host` filter in `node_unit_name`.
+/// When logfile mode is on and `logfile_host_filter` was absent, move a
+/// non-unit-looking value into `logfile_host_filter` and restore a journal default.
+fn migrate_legacy_logfile_host_filter(settings: &mut AppSettings, saw_logfile_host_filter: bool) {
+    if saw_logfile_host_filter || settings.tracer_log_file.is_none() {
+        return;
+    }
+    if looks_like_systemd_unit(&settings.node_unit_name) {
+        return;
+    }
+    if settings.node_unit_name.is_empty() {
+        return;
+    }
+    settings.logfile_host_filter = std::mem::take(&mut settings.node_unit_name);
+    settings.node_unit_name = "cardano-tracer".into();
+}
+
+fn looks_like_systemd_unit(name: &str) -> bool {
+    let n = name.trim();
+    n.ends_with(".service")
+        || n.ends_with(".socket")
+        || n.eq_ignore_ascii_case("cardano-tracer")
+        || n.eq_ignore_ascii_case("amaru")
 }
 
 fn optional_string(v: &serde_json::Value, field: &str) -> Result<Option<String>> {
@@ -582,7 +632,48 @@ mod tests {
         assert!(!settings.sync_check_enabled);
         assert_eq!(settings.node_kind, "amaru");
         assert_eq!(settings.node_unit_name, "amaru.service");
+        assert!(settings.logfile_host_filter.is_empty());
         assert_eq!(settings.peer_count_stats_interval, 5);
+    }
+
+    #[test]
+    fn legacy_file_mode_host_in_node_unit_name_migrates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.json");
+        std::fs::write(
+            &path,
+            r#"{
+              "tracer_log_file": "/var/log/tracer.json",
+              "node_unit_name": "hh-hongkong",
+              "local_port": 3001
+            }"#,
+        )
+        .unwrap();
+        let settings = load_settings(Some(&path), CliOverrides::default()).unwrap();
+        assert_eq!(settings.logfile_host_filter, "hh-hongkong");
+        assert_eq!(settings.node_unit_name, "cardano-tracer");
+        assert!(settings.tracer_log_file.is_some());
+    }
+
+    #[test]
+    fn explicit_logfile_host_filter_wins_over_legacy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("split.json");
+        std::fs::write(
+            &path,
+            r#"{
+              "tracer_log_file": "/var/log/tracer.json",
+              "node_unit_name": "cardano-tracer.service",
+              "logfile_host_filter": "relay-a",
+              "node_systemd_unit": "cardano-node.service",
+              "local_port": 3001
+            }"#,
+        )
+        .unwrap();
+        let settings = load_settings(Some(&path), CliOverrides::default()).unwrap();
+        assert_eq!(settings.logfile_host_filter, "relay-a");
+        assert_eq!(settings.node_unit_name, "cardano-tracer.service");
+        assert_eq!(settings.node_systemd_unit, "cardano-node.service");
     }
 
     #[test]

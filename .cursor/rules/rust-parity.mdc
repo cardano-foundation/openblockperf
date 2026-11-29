@@ -15,7 +15,9 @@ globs:
 - Python under `archive/python/` is a historical reference only. Do not treat it
   as the source of truth for new behavior.
 - Shared golden inputs/outputs belong in `testdata/`. Prefer `cargo test`.
-- Installers (`blockperf-install*.sh`) install verified GitHub release binaries
-  (or a locally built binary). Do not reintroduce venv/pip for operators.
+- Installers (`blockperf-install*.sh`) bootstrap verified GitHub release
+  binaries (or a locally built binary) and delegate setup/upgrade to
+  `blockperf init` / `blockperf update`. Do not reintroduce venv/pip.
 - Hot modules: `peer_tracker`, `events`, `blocksample`, `logreader`,
-  `discovery`, `apiclient`, `calidus`, `amaru`.
+  `doctor`, `init_cmd`, `update_cmd`, `discovery`, `apiclient`, `calidus`,
+  `amaru`.
