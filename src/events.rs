@@ -557,7 +557,7 @@ mod tests {
             h.block_hash,
             "9d096f3fbe809021bcb78d6391751bf2725787380ea367bbe2fb93634ac613b1"
         );
-        assert_eq!(h.endpoints.remote_addr, "167.235.223.34");
+        assert_eq!(h.endpoints.remote_addr, "203.0.113.40");
 
         let fetch = load_testdata_json("events/send_fetch_request.json").unwrap();
         assert!(matches!(

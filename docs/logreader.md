@@ -1,52 +1,44 @@
-# The LogReader
+# Log readers
 
-The client needs to read the logs of the cardano-node. With the release
-of 10.6 the old (legacy) tracing system will become deprecated and eventually
-will be removed. https://github.com/cardano-foundation/developer-portal/pull/1669
+The client reads Cardano node / tracer logs as JSON lines. Two transports
+share the same `NodeLogReader` trait in `src/logreader.rs`:
 
-The OpenBlockperf Client does not support that old legacy system. From now
-on the `cardano-tracer` service is responsible for the tracing. Read the d
-ocs on [New tracing System](https://developers.cardano.org/docs/operators/monitoring/new-tracing-system/cardano-tracer/#cardano-tracer)
+| Transport | When | Implementation |
+|-----------|------|----------------|
+| journald | `tracer_log_file` unset | `JournalCtlLogReader` (`journalctl -f --unit …`) |
+| logfile | `tracer_log_file` set to a path | `FileLogReader` (tail, rotate, truncate) |
 
-The `cardano-tracer` provides at least two ways to retrieve (and store) these
-logs from the node. On disk as a file (much like the previous system) and
-through the use of journald.
+Selection is `make_log_reader(tracer_log_file, node_unit_name)`. Same event
+parse path for Haskell and Amaru once a line is in; only the source differs.
 
-## NodeLogReader abstract base class
+OpenBlockPerf does not support the pre-10.6 legacy tracing system. Use the
+new tracing system / `cardano-tracer`, or Amaru JSON traces. See
+[New tracing System](https://developers.cardano.org/docs/operators/monitoring/new-tracing-system/cardano-tracer/#cardano-tracer).
 
-The OpenBlockperf Client aims top support different ways of getting
-access to a nodes logs. The `blockperf.logreader` module provides an abstract
-base class called `NodeLogReader` which is meant to provide the interface for
-any log source.
+## JournalCtlLogReader
 
-### JournalCtlLogReader
+Spawns `journalctl` for the configured systemd unit (`node_unit_name`, e.g.
+`cardano-tracer` or `amaru.service`). Follows from `--since now`. Real
+journal end-to-end against a relay stays an operator / staging check; CI
+covers the shared collectors via file mode plus the selection helpers above.
 
-Initially i wanted to use the systemd python library to connect to journald.
-But i did not have the success i was hping and had all kinds of different
-problems. Thus i implemented this class that just uses the `journalctl` cli
-tool to access the nodes logs in journald. Up until now, this has worked pretty
-well.
+## FileLogReader
 
-
-### FileLogReader
-
-Enabled when config sets `tracer_log_file` to an absolute JSON logfile path
-(cardano-tracer or node file backend). The reader tails that path, follows
+Set `tracer_log_file` to an absolute JSON logfile path (cardano-tracer file
+backend or node / Amaru file sink). The reader tails that path, follows
 rename/create and copytruncate rotation, and parses one JSON object per line.
 
-**Unit / line filter:** `node_unit_name` is reused as a content filter (not a
-systemd unit lookup):
+**Unit / line filter:** `node_unit_name` is a content filter (not a systemd
+lookup) when the path is set:
 
-- If a message has `unit` / `syslog_identifier` (or similar), it must equal
-  `node_unit_name`.
-- Otherwise the raw line must contain `node_unit_name` as a substring.
-- Set `node_unit_name` to the tracer JSON `host` field (for example
-  `hh-hongkong`), or to `""` to accept all lines.
-- Do not leave a systemd unit such as `cnode.service` as the filter unless that
+- Empty `node_unit_name` → accept every JSON line (typical Amaru logfile).
+- Otherwise: match `unit` / `syslog_identifier` fields, else require the
+  raw line to contain `node_unit_name` (often the tracer JSON `host`).
+- Do not leave a systemd unit like `cnode.service` as the filter unless that
   string appears in each log line; otherwise every line is skipped.
 
 On connect, live tailing seeks to EOF (only new lines after start). Historical
-replay still searches for the startup marker
+replay helpers still search for the startup marker
 `"ns":"Net.Server.Local.Started"` in the active file.
 
 See [Installer Guide](blockperf-install.md#switching-an-existing-install-to-logfile-mode)

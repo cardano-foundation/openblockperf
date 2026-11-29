@@ -1,0 +1,36 @@
+[
+  {
+    "timestamp": "2026-01-01T00:00:00.000000Z",
+    "level": "INFO",
+    "fields": {
+      "message": "manager.peer.handshake_completed",
+      "peer": "203.0.113.70:3001",
+      "role": "initiator",
+      "n2n_version": 14,
+      "initiator_only_diffusion_mode": false,
+      "peer_sharing": true
+    },
+    "target": "amaru::network"
+  },
+  {
+    "timestamp": "2026-01-01T00:00:01.000000Z",
+    "level": "INFO",
+    "fields": {
+      "message": "manager.peer.local_use_applied",
+      "peer": "203.0.113.70:3001",
+      "local_use": "diffusion"
+    },
+    "target": "amaru::network"
+  },
+  {
+    "timestamp": "2026-01-01T00:00:02.000000Z",
+    "level": "INFO",
+    "fields": {
+      "message": "manager.peer.connection_died_handled",
+      "peer": "203.0.113.70:3001",
+      "role": "initiator",
+      "outcome": "closed"
+    },
+    "target": "amaru::network"
+  }
+]

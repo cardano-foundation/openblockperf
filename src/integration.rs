@@ -1,4 +1,4 @@
-//! Phase 2 integration tests: mock HTTP backend + sustained collection.
+//! Integration tests: mock HTTP backend, Phase 2 soak, Phase 3 matrix (file).
 
 #[cfg(test)]
 mod tests {
@@ -253,6 +253,153 @@ cardano_node_metrics_cardano_version_patch_int 0
             .expect("shutdown timeout")
             .expect("join");
         assert!(result.is_ok(), "clean shutdown: {result:?}");
+    }
+
+    async fn wait_for_path(server: &MockServer, suffix: &str, attempts: u32) -> bool {
+        for _ in 0..attempts {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let received = server.received_requests().await.unwrap();
+            if received.iter().any(|r| r.url.path().ends_with(suffix)) {
+                return true;
+            }
+        }
+        false
+    }
+
+    async fn append_lines(path: &std::path::Path, lines: &str) {
+        use tokio::io::AsyncWriteExt;
+        let mut f = tokio::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .await
+            .unwrap();
+        f.write_all(lines.as_bytes()).await.unwrap();
+        if !lines.ends_with('\n') {
+            f.write_all(b"\n").await.unwrap();
+        }
+        f.flush().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn matrix_haskell_file_blocksample_and_peer() {
+        let server = mock_edge().await;
+        Mock::given(method("GET"))
+            .and(path_regex(r".*/metrics$"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                "cardano_node_metrics_blockReplayProgress_real 100.0\n\
+                 cardano_node_metrics_cardano_version_major_int 10\n\
+                 cardano_node_metrics_cardano_version_minor_int 0\n\
+                 cardano_node_metrics_cardano_version_patch_int 0\n",
+            ))
+            .mount(&server)
+            .await;
+
+        let base = format!("{}/mainnet/api/v0/", server.uri());
+        let dir = tempfile::tempdir().unwrap();
+        let log_path = dir.path().join("haskell.json");
+        tokio::fs::write(&log_path, b"").await.unwrap();
+
+        let mut settings = settings_for(&base);
+        settings.node_kind = "haskell".into();
+        settings.tracer_log_file = Some(log_path.clone());
+        settings.node_unit_name = String::new();
+        settings.ekg_url = format!("{}/metrics", server.uri());
+        settings.local_addr = "198.51.100.10".into();
+        settings.local_port = 3001;
+
+        let cancel = CancellationToken::new();
+        let cancel_run = cancel.clone();
+        let handle = tokio::spawn(async move {
+            Blockperf::new(settings)
+                .start_with_cancel(cancel_run)
+                .await
+        });
+
+        assert!(wait_for_path(&server, "/submit/clientinfo", 40).await);
+
+        let ndjson = std::fs::read_to_string(
+            crate::testdata_dir().join("events/phase3_haskell_aligned.ndjson"),
+        )
+        .unwrap();
+        append_lines(&log_path, &ndjson).await;
+
+        assert!(
+            wait_for_path(&server, "/submit/blocksample", 40).await,
+            "Haskell+file should submit blocksample"
+        );
+        assert!(
+            wait_for_path(&server, "/submit/peerevent", 40).await,
+            "Haskell+file should submit peerevent from handshake"
+        );
+
+        cancel.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("shutdown")
+            .expect("join");
+    }
+
+    #[tokio::test]
+    async fn matrix_amaru_file_blocksample_and_peer() {
+        let server = mock_edge().await;
+        Mock::given(method("GET"))
+            .and(path_regex(r".*/metrics$"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                "cardano_node_metrics_blockReplayProgress_real 100.0\n",
+            ))
+            .mount(&server)
+            .await;
+
+        let base = format!("{}/mainnet/api/v0/", server.uri());
+        let dir = tempfile::tempdir().unwrap();
+        let log_path = dir.path().join("amaru.json");
+        tokio::fs::write(&log_path, b"").await.unwrap();
+
+        let mut settings = settings_for(&base);
+        settings.node_kind = "amaru".into();
+        settings.tracer_log_file = Some(log_path.clone());
+        settings.node_unit_name = String::new();
+        settings.ekg_url = format!("{}/metrics", server.uri());
+        settings.local_addr = "0.0.0.0".into();
+        settings.local_port = 3000;
+
+        let cancel = CancellationToken::new();
+        let cancel_run = cancel.clone();
+        let handle = tokio::spawn(async move {
+            Blockperf::new(settings)
+                .start_with_cancel(cancel_run)
+                .await
+        });
+
+        assert!(wait_for_path(&server, "/submit/clientinfo", 40).await);
+
+        let blocks = load_testdata_json("amaru/blocksample_86202e50.json").unwrap();
+        let peers = load_testdata_json("amaru/peer_session.json").unwrap();
+        let mut out = String::new();
+        for line in blocks.as_array().unwrap() {
+            out.push_str(&serde_json::to_string(line).unwrap());
+            out.push('\n');
+        }
+        for line in peers.as_array().unwrap() {
+            out.push_str(&serde_json::to_string(line).unwrap());
+            out.push('\n');
+        }
+        append_lines(&log_path, &out).await;
+
+        assert!(
+            wait_for_path(&server, "/submit/blocksample", 50).await,
+            "Amaru+file should submit blocksample"
+        );
+        assert!(
+            wait_for_path(&server, "/submit/peerevent", 50).await,
+            "Amaru+file should submit peerevent from peer bridge"
+        );
+
+        cancel.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("shutdown")
+            .expect("join");
     }
 
     #[tokio::test]

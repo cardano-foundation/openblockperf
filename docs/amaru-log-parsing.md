@@ -239,6 +239,15 @@ Require `amaru::blockperf=debug` (JSON / journal). Map into the same
 
 Golden fixture: `testdata/amaru/blocksample_86202e50.json`.
 
-Code: `src/openblockperf/amaru.py` + `rust/src/amaru.rs`.
-Desired single-line `obpf.blocksample` catalogue remains optional:
-[obpf-amaru-signals.md](obpf-amaru-signals.md).
+Code: `src/amaru.rs`. Desired single-line `obpf.blocksample` catalogue
+remains optional: [obpf-amaru-signals.md](obpf-amaru-signals.md).
+
+## Transports (Phase 3)
+
+| Source | Config | CI evidence |
+|--------|--------|-------------|
+| journal | `tracer_log_file` unset, `node_unit_name=amaru.service` | staging/relay (shared parse path) |
+| file | `tracer_log_file=/path/to.json`, `node_unit_name=""` | `matrix_amaru_file_blocksample_and_peer` |
+
+Fixture revision: Amaru #1683 DEBUG shape under `testdata/amaru/` (RFC5737
+peers). See [acceptance-evidence.md](acceptance-evidence.md).

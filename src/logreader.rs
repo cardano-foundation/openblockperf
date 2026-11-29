@@ -266,7 +266,12 @@ pub fn make_log_reader(
     node_unit_name: &str,
 ) -> Box<dyn NodeLogReader> {
     if let Some(path) = tracer_log_file {
-        Box::new(FileLogReader::new(path, Some(node_unit_name.to_string())))
+        let filter = if node_unit_name.is_empty() {
+            None
+        } else {
+            Some(node_unit_name.to_string())
+        };
+        Box::new(FileLogReader::new(path, filter))
     } else {
         Box::new(JournalCtlLogReader::new(node_unit_name))
     }
@@ -400,5 +405,50 @@ mod tests {
         tokio::fs::write(&path, content).await.unwrap();
         let off = find_startup_offset(&path).await.unwrap();
         assert!(off.is_some());
+    }
+
+    #[test]
+    fn make_log_reader_branches_on_tracer_log_file() {
+        let _journal: Box<dyn NodeLogReader> =
+            make_log_reader(None, "cardano-tracer.service");
+        let _file: Box<dyn NodeLogReader> =
+            make_log_reader(Some(Path::new("testdata/events/handshake_success.json")), "");
+    }
+
+    #[tokio::test]
+    async fn make_log_reader_file_mode_connects_without_journalctl() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("n.json");
+        tokio::fs::write(&path, b"").await.unwrap();
+        let mut reader = make_log_reader(Some(path.as_path()), "");
+        reader
+            .connect()
+            .await
+            .expect("file mode must connect without journalctl");
+        let _ = reader.close().await;
+    }
+
+    #[tokio::test]
+    async fn make_log_reader_empty_unit_accepts_all_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.json");
+        tokio::fs::write(&path, b"").await.unwrap();
+        let mut reader = make_log_reader(Some(path.as_path()), "");
+        reader.connect().await.unwrap();
+        let mut stream = reader.read_messages();
+        let mut file = tokio::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .await
+            .unwrap();
+        file.write_all(line("AcceptMe").as_bytes()).await.unwrap();
+        file.write_all(b"\n").await.unwrap();
+        drop(file);
+        let got = tokio::time::timeout(Duration::from_secs(3), stream.next())
+            .await
+            .expect("timeout")
+            .expect("item")
+            .unwrap();
+        assert_eq!(got["ns"], "AcceptMe");
     }
 }

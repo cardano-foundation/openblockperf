@@ -22,7 +22,14 @@ cargo build --release --locked
 
 Binary: `target/release/blockperf`.
 
+## Matrix (Haskell / Amaru × journal / file)
+
+Fixture CI covers both node kinds on **file** transport and the journal vs
+file reader selection. Journal end-to-end stays staging/relay (same collectors
+once lines arrive). Details: [acceptance-evidence.md](acceptance-evidence.md),
+[logreader.md](logreader.md).
+
 ## Staging / relay checks
 
 Some checks need a real relay or staging API. See the acceptance evidence
-table in the upgrade guide. A green `systemctl status` alone is not enough.
+table. A green `systemctl status` alone is not enough.

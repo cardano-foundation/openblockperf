@@ -189,9 +189,9 @@ mod tests {
     fn parse_ipv4_from_testdata() {
         let raw = std::fs::read_to_string(testdata_dir().join("connectionid/ipv4.txt")).unwrap();
         let id = ConnectionId::parse(raw.trim()).unwrap();
-        assert_eq!(id.local_addr, "172.0.118.125");
+        assert_eq!(id.local_addr, "198.51.100.10");
         assert_eq!(id.local_port, 30002);
-        assert_eq!(id.remote_addr, "167.235.223.34");
+        assert_eq!(id.remote_addr, "203.0.113.40");
         assert_eq!(id.remote_port, 5355);
     }
 

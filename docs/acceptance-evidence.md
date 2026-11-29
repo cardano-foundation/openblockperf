@@ -5,11 +5,12 @@ Evidence classes: **fixture** (in-repo `cargo test`), **disposable-host**
 
 | Check | Result | Class | Notes |
 |-------|--------|-------|-------|
-| Haskell + journal | unverified | staging/relay | Operator: install with journal unit, confirm `/submit/blocksample` and `/submit/peerevent` against staging for a known slot window. |
-| Haskell + file | pass (partial) | fixture | FileLogReader multi-line / rotation / truncation / partial-write tests pass. Real tracer file on a relay still operator. |
-| Amaru + journal | unverified | staging/relay | Needs Amaru with `AMARU_LOG=...,amaru::blockperf=debug`. |
-| Amaru + file | pass (partial) | fixture | `testdata/amaru/blocksample_86202e50.json` (sanitized IPs) completes a sample; peer bridge unit tests pass. |
-| Sustained collection after clientinfo | pass | fixture | `integration::sustained_collection_after_clientinfo` (wiremock + file tail; collectors stay up after clientinfo). |
+| Haskell + journal | unverified (path shared) | staging/relay | Same `process_events` as file; transport is `JournalCtlLogReader` via `make_log_reader(None, …)`. Operator: journal unit, confirm `/submit/blocksample` and `/submit/peerevent` on staging for a known slot window. |
+| Haskell + file | pass | fixture | `integration::matrix_haskell_file_blocksample_and_peer` (aligned NDJSON → wiremock blocksample + peerevent). FileLogReader rotation / truncation tests also pass. |
+| Amaru + journal | unverified (path shared) | staging/relay | Needs Amaru with `AMARU_LOG=…,amaru::blockperf=debug` and JSON traces. Same collectors as file once lines arrive. |
+| Amaru + file | pass | fixture | `integration::matrix_amaru_file_blocksample_and_peer` (`testdata/amaru/blocksample_86202e50.json` + `peer_session.json`, sanitized IPs). |
+| Log transport selection | pass | fixture | `logreader::make_log_reader_*` (file connects without journalctl; empty unit accepts all lines). |
+| Sustained collection after clientinfo | pass | fixture | `integration::sustained_collection_after_clientinfo` (wiremock + file tail). |
 | Outbound privacy (private v4, ULA, allowlist) | pass | fixture | Unit + `mock_clientinfo_and_blocksample_post` asserts obfuscated HTTP body fields. |
 | register-ip | pass (partial) | fixture | `mock_register_ip_and_calidus` against wiremock; staging dual-stack proof: operator. |
 | register-calidus | pass (partial) | fixture | Disposable key verify + wiremock challenge/submit; staging with on-chain key: operator. |
@@ -18,10 +19,10 @@ Evidence classes: **fixture** (in-repo `cargo test`), **disposable-host**
 
 ## Known input → expected request
 
-Fixture path: load `testdata/events/*` or `testdata/amaru/blocksample_86202e50.json`,
-parse through the client, assert BlockSample / PeerEventRequest shapes (see
-`cargo test`). HTTP boundary: `integration::mock_clientinfo_and_blocksample_post`
-posts to wiremock and checks obfuscated JSON. Installer config goldens:
+Fixture path: load `testdata/events/phase3_haskell_aligned.ndjson` or
+`testdata/amaru/blocksample_86202e50.json` (+ `peer_session.json`), run through
+the client, assert BlockSample / PeerEvent POSTs via wiremock. HTTP privacy:
+`integration::mock_clientinfo_and_blocksample_post`. Installer config goldens:
 `testdata/config/installer_{haskell,amaru}.json`.
 
 ## Remaining operator checks (when staging/relay available)

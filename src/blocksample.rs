@@ -261,7 +261,7 @@ mod tests {
         assert_eq!(sample.block_hash, hash);
         assert_eq!(sample.block_number, 3600148);
         assert_eq!(sample.block_size, 87654);
-        assert_eq!(sample.header_remote_addr, "167.235.223.34");
+        assert_eq!(sample.header_remote_addr, "203.0.113.40");
         assert_eq!(sample.magic, 764_824_073);
         assert!(sample.block_request_delta > 0);
         assert!(sample.block_response_delta > 0);

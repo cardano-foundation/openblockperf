@@ -6,7 +6,7 @@
     "delay": 0.165,
     "kind": "CompletedBlockFetch",
     "peer": {
-      "connectionId": "172.0.118.125:30002 167.235.223.34:5355"
+      "connectionId": "198.51.100.10:30002 203.0.113.40:5355"
     },
     "size": 87654
   },
