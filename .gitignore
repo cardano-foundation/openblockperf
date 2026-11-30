@@ -4,8 +4,8 @@ __pycache__/
 *$py.class
 *.egg-info
 
-# Rust
-/target/
+# Rust (any nested crate target dir, not only repo-root /target/)
+target/
 archive/python/.venv/
 
 # Environment variables
@@ -34,8 +34,6 @@ logs*
 .python-version
 build/*
 input/*
-# Track Linux handoff briefing for agents (rest of input/ stays local)
-!input/linux-agent-briefing.md
 
-# Local operator helpers (e.g. commit.sh); not part of the published tree
+# Local operator helpers
 /scripts/

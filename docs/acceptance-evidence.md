@@ -5,14 +5,11 @@
 Evidence classes: **fixture** (in-repo `cargo test`), **disposable-host**
 (installer smoke / local binary), **staging/relay** (operator with real access).
 
-Linux field continuation briefing for agents:
-[`input/linux-agent-briefing.md`](../input/linux-agent-briefing.md).
-
 | Check | Result | Class | Notes |
 |-------|--------|-------|-------|
 | Haskell + journal | unverified (path shared) | staging/relay | Run `blockperf doctor` with journal `node_unit_name`; record window. |
 | Haskell + file | pass | fixture | Matrix E2E + `doctor::doctor_haskell_aligned_file_complete_sample`. |
-| Amaru + journal | unverified (path shared) | staging/relay | Doctor with `AMARU_LOG=…,amaru::blockperf=debug`. |
+| Amaru + journal | unverified (path shared) | staging/relay | Doctor with `AMARU_LOG=…,amaru::blockperf=debug`. Blocksample path only; peer_signals wait on Amaru (`TODO(amaru-peers)`). |
 | Amaru + file | pass | fixture | Matrix E2E + `doctor::doctor_amaru_file_block_and_peer`. |
 | Doctor quiet readable | pass | fixture | Insufficient evidence, not config error. |
 | Doctor unreadable source | pass | fixture | Config error + next action. |
@@ -31,7 +28,9 @@ Linux field continuation briefing for agents:
 
 ## Real-relay doctor checklist (phases 1–3 gate)
 
-Before switching the default installation path to CLI-driven init, record:
+Before switching the default installation path to CLI-driven init, record
+operator observations locally (not in this file). Keep hostnames, IPs,
+SSH, unit paths, and intermediate logs out of the shipped tree.
 
 | Relay | Source | doctor source_access | format / node | complete_sample | Notes |
 |-------|--------|----------------------|---------------|-----------------|-------|
@@ -39,7 +38,8 @@ Before switching the default installation path to CLI-driven init, record:
 | _(operator)_ | file | | | | |
 
 Do not claim the default path switched until at least one Haskell and one Amaru
-row is filled with real observations.
+row is filled with real observations. Amaru product peerevents stay out of
+scope until Amaru's network stack emits them (`TODO(amaru-peers)`).
 
 ## Known input → expected request
 
@@ -50,7 +50,7 @@ above. Installer config goldens:
 
 ## Remaining operator checks
 
-1. Fill the real-relay doctor table (journal + file, Haskell + Amaru).
+1. Fill the real-relay doctor table (journal + file, Haskell + Amaru) in local notes.
 2. Disposable host: interrupted `blockperf update`, confirm `.prev` restore.
 3. Phase 5: `blockperf update` against published GitHub assets.
 4. `register-ip` / `register-calidus` on staging edge.

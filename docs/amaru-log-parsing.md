@@ -2,8 +2,7 @@
 
 Companion to [haskell-log-parsing.md](haskell-log-parsing.md).
 Amaru #1683 (`improve oBPF traces`, 2026-11-22) adds field-complete
-`amaru::blockperf` steps. Client handoff:
-`input/openblockperf-client-briefing_from-amaru.md`.
+`amaru::blockperf` steps.
 
 ## Verdict (2026-11-23)
 
@@ -11,15 +10,18 @@ Amaru #1683 (`improve oBPF traces`, 2026-11-22) adds field-complete
    (`header.announced` → `block.requested` → `block.received` →
    `block.adopted`) fill a complete `BlockSampleGroup`. Join
    `tip.adopt.adopt_kind` when present for fork vs roll-forward.
-2. **Peer events: subset.** Open / `local_use` temperature / close /
-   restart still work. Handshake now carries `n2n_version`,
-   `initiator_only_diffusion_mode`, `peer_sharing`. No dual IG+PS
-   Warm/Hot tracks.
+2. **Peer events: waiting on Amaru.** Client parsers and fixtures for
+   open / `local_use` / close / restart are scaffolding only
+   (`TODO(amaru-peers)` in `src/amaru.rs`). Product peerevents stay
+   off until Amaru's network stack emits a stable peer lifecycle
+   surface. No dual IG+PS Warm/Hot tracks.
 3. **Operator must enable blockperf DEBUG**, e.g.
    `AMARU_LOG=info,amaru::blockperf=debug` (always DEBUG after #1683,
    including while live).
 
-Older INFO-only scrape notes below remain useful for peer lifecycle.
+Older INFO-only scrape notes below remain useful as a historical map of
+message names; they are not a live product requirement until Amaru
+peer emits are finalized.
 
 ## Log shape
 

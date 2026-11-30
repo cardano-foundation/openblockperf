@@ -1,6 +1,11 @@
 //! Amaru JSON log → ParsedEvent (blocksample) + AmaruPeerBridge peer sessions.
 //!
 //! Match key is `fields.message`. Blockperf steps are always DEBUG after Amaru #1683.
+//!
+//! TODO(amaru-peers): Peer session scrape (`AmaruPeerBridge` / `parse_amaru_peer_action`)
+//! is scaffolding only. Product peerevents for Amaru stay blocked until Amaru's
+//! network stack emits the agreed open / temperature / close / restart signals
+//! as a stable surface. Keep fixtures for when that surface lands.
 
 use crate::events::{
     ChainAdoptEvent, CompletedBlockFetchEvent, DownloadedHeaderEvent, Endpoints, EventError,
@@ -589,6 +594,9 @@ pub fn parse_amaru_block_events(
 }
 
 /// Parse one Amaru log dict into a peer action, or `None` if not peer-relevant.
+///
+/// TODO(amaru-peers): wait for Amaru network-stack peer lifecycle emits before
+/// treating this path as production-complete (see module docs).
 pub fn parse_amaru_peer_action(raw: &Value) -> Result<Option<AmaruPeerAction>, EventError> {
     if !is_amaru_message(raw) {
         return Ok(None);
