@@ -1,7 +1,12 @@
 # Acceptance evidence (Rust cutover)
 
+**Client version under test:** `3.0.0` (`blockperf version`).
+
 Evidence classes: **fixture** (in-repo `cargo test`), **disposable-host**
 (installer smoke / local binary), **staging/relay** (operator with real access).
+
+Linux field continuation briefing for agents:
+[`input/linux-agent-briefing.md`](../input/linux-agent-briefing.md).
 
 | Check | Result | Class | Notes |
 |-------|--------|-------|-------|

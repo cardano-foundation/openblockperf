@@ -8,7 +8,8 @@
    Debian 12+ baseline) for `x86_64` and `aarch64`.
 3. Existing PyPI releases stay historical. Do not `pip install openblockperf`
    for new deployments.
-4. Maintainers cut the first public `v0.1.0` tag after review.
+4. Crate/product version is **3.0.0**. Maintainers cut the first public
+   `v3.0.0` tag after Linux field evidence and review.
 
 ## Fresh install
 
@@ -19,16 +20,17 @@ setup). Day-2 diagnostics and upgrades prefer the CLI; see
 Haskell node:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/cardano-foundation/openblockperf/v0.1.0/blockperf-install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/cardano-foundation/openblockperf/v3.0.0/blockperf-install.sh | sudo bash
 ```
 
 Amaru node:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/cardano-foundation/openblockperf/v0.1.0/blockperf-install-amaru.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/cardano-foundation/openblockperf/v3.0.0/blockperf-install-amaru.sh | sudo bash
 ```
 
-Pin a release: `RELEASE_VERSION=0.1.0 sudo -E bash blockperf-install.sh --yes ...`
+Pin a release: `RELEASE_VERSION=3.0.0 sudo -E bash blockperf-install.sh --yes ...`
+(Only after maintainers publish `v3.0.0`. Until then use `LOCAL_BINARY`.)
 
 Local binary (dev host):
 

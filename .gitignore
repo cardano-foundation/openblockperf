@@ -34,6 +34,8 @@ logs*
 .python-version
 build/*
 input/*
+# Track Linux handoff briefing for agents (rest of input/ stays local)
+!input/linux-agent-briefing.md
 
 # Local operator helpers (e.g. commit.sh); not part of the published tree
 /scripts/

@@ -40,7 +40,7 @@ chmod +x blockperf-install.sh
 sudo ./blockperf-install.sh
 ```
 
-Prefer a pinned release tag once maintainers publish `v0.1.0`. Until then,
+Prefer a pinned release tag once maintainers publish `v3.0.0`. Until then,
 build locally with `cargo build --release --locked` and install with
 `LOCAL_BINARY=./target/release/blockperf`.
 

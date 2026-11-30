@@ -3,7 +3,7 @@
 **Status:** Rust is the production OpenBlockPerf client. The former Python
 package lives under [`archive/python/`](../archive/python/) as a reference only.
 
-**Decisions (2026-11-28)**
+**Decisions (2026-11-28 / 2026-11-29)**
 
 1. Replace (not dual): operators install the Rust `blockperf` binary.
 2. Crate lives at the repository root (`Cargo.toml`, `src/`).
@@ -11,7 +11,9 @@ package lives under [`archive/python/`](../archive/python/) as a reference only.
 4. Installers download verified GitHub Release assets (or a local binary).
 5. Existing PyPI releases remain historical; no new Python publishes from this
    repo.
-6. First public tag/release is cut by maintainers after review.
+6. Product / crate version for this Rust platform re-implementation: **3.0.0**
+   (`CARGO_PKG_VERSION` / `blockperf version`). First public GitHub tag is
+   still cut by maintainers after Linux field evidence (`v3.0.0`).
 
 ## Build
 
