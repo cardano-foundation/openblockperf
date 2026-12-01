@@ -18,6 +18,13 @@ Amaru #1683 (`improve oBPF traces`, 2026-11-22) adds field-complete
 3. **Operator must enable blockperf DEBUG**, e.g.
    `AMARU_LOG=info,amaru::blockperf=debug` (always DEBUG after #1683,
    including while live).
+4. **Node version (interim):** prefer Prometheus text metrics exported
+   via Amaru OpenTelemetry (`cardano_node_metrics_cardano_build_info`
+   labels) when an OTEL collector scrape URL is reachable (`ekg_url`,
+   default installer `http://127.0.0.1:8889/metrics`, needs
+   `AMARU_LOG_OTLP=true`). Fallbacks: systemd unit MainPID
+   `/proc/<pid>/exe --version`, then ExecStart on-disk binary
+   `--version`.
 
 Older INFO-only scrape notes below remain useful as a historical map of
 message names; they are not a live product requirement until Amaru

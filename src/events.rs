@@ -354,16 +354,29 @@ pub fn parse_event(raw: &Value) -> Result<ParsedEvent, EventError> {
         "Net.PeerSelection.Actions.StatusChanged" => {
             Ok(ParsedEvent::Peer(parse_status_changed(at, ns, host, data)?))
         }
-        ns if ns.starts_with("Net.InboundGovernor.Remote.")
-            || ns.starts_with("Net.ConnectionManager.Remote.ConnectionHandler.Error")
-            || ns.contains("PeerSelection.Selection.") =>
-        {
-            Ok(ParsedEvent::Peer(parse_simple_peer(
-                at,
-                ns.to_string(),
-                host,
-                data,
-            )?))
+        // Only product peer namespaces. Broad prefixes (Selection.*, IG Remote.*)
+        // also match wakeups/counters/failed promotes without peer fields.
+        "Net.InboundGovernor.Remote.PromotedToWarmRemote"
+        | "Net.InboundGovernor.Remote.PromotedToHotRemote"
+        | "Net.InboundGovernor.Remote.DemotedToWarmRemote"
+        | "Net.InboundGovernor.Remote.DemotedToColdRemote"
+        | "Net.InboundGovernor.Remote.MuxErrored"
+        | "Net.InboundGovernor.Remote.ResponderErrored"
+        | "Net.ConnectionManager.Remote.ConnectionHandler.Error"
+        | "Net.PeerSelection.Selection.PromoteColdDone"
+        | "Net.PeerSelection.Selection.PromoteColdBigLedgerPeerDone"
+        | "Net.PeerSelection.Selection.PromoteWarmDone"
+        | "Net.PeerSelection.Selection.PromoteWarmBigLedgerPeerDone"
+        | "Net.PeerSelection.Selection.DemoteHotDone"
+        | "Net.PeerSelection.Selection.DemoteHotBigLedgerPeerDone"
+        | "Net.PeerSelection.Selection.DemoteWarmDone"
+        | "Net.PeerSelection.Selection.DemoteWarmBigLedgerPeerDone" => {
+            match parse_simple_peer(at, ns, host, data) {
+                Ok(ev) => Ok(ParsedEvent::Peer(ev)),
+                // Incomplete rare payloads: skip quietly (not operator-actionable).
+                Err(EventError::InvalidData(_)) => Ok(ParsedEvent::Ignored),
+                Err(e) => Err(e),
+            }
         }
         _ => Err(EventError::UnknownNamespace(ns)),
     }
@@ -607,5 +620,27 @@ mod tests {
         assert_eq!(p.change_type, PeerEventChangeType::ColdWarm);
         assert_eq!(p.endpoints.remote_addr, "203.0.113.10");
         assert_eq!(p.direction, PeerDirection::Outbound);
+    }
+
+    #[test]
+    fn non_product_selection_and_ig_noise_are_unknown() {
+        for ns in [
+            "Net.PeerSelection.Selection.GovernorWakeup",
+            "Net.PeerSelection.Selection.PromoteColdFailed",
+            "Net.PeerSelection.Selection.PromoteColdLocalPeers",
+            "Net.InboundGovernor.Remote.InboundGovernorCounters",
+            "Net.InboundGovernor.Remote.MaturedConnections",
+        ] {
+            let raw = serde_json::json!({
+                "at": "2026-01-01T00:00:00Z",
+                "ns": ns,
+                "data": {"kind": "noise"},
+                "host": "t"
+            });
+            match parse_event(&raw) {
+                Err(EventError::UnknownNamespace(got)) => assert_eq!(got, ns),
+                other => panic!("{ns}: expected UnknownNamespace, got {other:?}"),
+            }
+        }
     }
 }

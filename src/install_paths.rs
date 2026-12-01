@@ -198,6 +198,7 @@ pub fn redact_settings_json(settings: &crate::config::AppSettings) -> serde_json
         "api_url": settings.api_url,
         "api_key": settings.api_key.as_ref().map(|_| "***"),
         "api_srv": settings.api_srv,
+        "log_level": settings.log_level,
         "node_name": settings.node_name,
         "node_kind": settings.node_kind,
         "node_systemd_unit": settings.node_systemd_unit,
@@ -209,6 +210,13 @@ pub fn redact_settings_json(settings: &crate::config::AppSettings) -> serde_json
         "ekg_url": settings.ekg_url,
         "sync_check_enabled": settings.sync_check_enabled,
         "obfuscate_ips": settings.obfuscate_ips,
+        "features": {
+            "blocksample": settings.features.blocksample,
+            "peerevents": settings.features.peerevents,
+            "nodestats": settings.features.nodestats,
+            "hoststats": settings.features.hoststats,
+            "peer_traceroute": settings.features.peer_traceroute,
+        },
     })
 }
 

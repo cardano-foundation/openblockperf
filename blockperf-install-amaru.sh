@@ -2122,10 +2122,9 @@ write_config_file() {
         tracer_log_file_json="$(json_string "${TRACER_LOG_FILE}")"
     fi
 
-    # Full AppSettings template with defaults that match src/openblockperf/config.py.
-    # Operators can edit in place without hunting docs for field names.
-    # log_level / node_config are installer notes (extra=ignore on AppSettings);
-    # log level for the service is OPENBLOCKPERF_LOG_LEVEL / CLI, not this key.
+    # Full AppSettings template. log_level is honored by the Rust client
+    # (overrides RUST_LOG). ekg_url for Amaru points at the OTEL collector
+    # Prometheus scrape endpoint when the monitoring stack is present.
     cat > "${CONFIG_FILE}" <<EOF
 {
   "_comment": "OpenBlockPerf client (Amaru). See docs/blockperf-install-amaru.md",
@@ -2135,16 +2134,18 @@ write_config_file() {
   "api_request_timeout_ms": 8000,
   "api_request_retries": 2,
   "network": $(json_string "${NETWORK}"),
-  "log_level": "WARNING",
+  "log_level": "warn",
   "node_name": $(json_string "${NODE_NAME}"),
   "node_kind": "amaru",
   "node_config": $(json_string "${NODE_CONFIG_PATH}"),
+  "node_systemd_unit": "amaru.service",
   "node_unit_name": $(json_string "${CONFIG_NODE_UNIT_NAME}"),
+  "logfile_host_filter": "",
   "tracer_log_file": ${tracer_log_file_json},
   "local_addr": "0.0.0.0",
   "local_port": ${LOCAL_PORT},
   "obfuscate_ips": [],
-  "ekg_url": "http://localhost:12798/metrics",
+  "ekg_url": "http://127.0.0.1:8889/metrics",
   "sync_check_enabled": false,
   "sync_check_interval": 15,
   "sync_check_threshold": 99.9,
@@ -2157,7 +2158,14 @@ write_config_file() {
   "peer_prune_idle_seconds": 600,
   "local_metrics_enabled": false,
   "local_metrics_bind": "127.0.0.1",
-  "local_metrics_port": 14041
+  "local_metrics_port": 14041,
+  "features": {
+    "blocksample": true,
+    "peerevents": false,
+    "nodestats": false,
+    "hoststats": false,
+    "peer_traceroute": false
+  }
 }
 EOF
 

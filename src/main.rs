@@ -5,14 +5,13 @@ use clap::{Parser, Subcommand};
 use openblockperf::apiclient::ApiClient;
 use openblockperf::app::{Blockperf, CLIENT_VERSION};
 use openblockperf::calidus::sign_challenge_from_skey_file;
-use openblockperf::config::{load_settings, CliOverrides};
+use openblockperf::config::{env_filter_for_settings, load_settings, CliOverrides};
 use openblockperf::doctor::{default_service_config_path, run_doctor, DoctorOptions};
 use openblockperf::init_cmd::{run_init, InitOptions};
 use openblockperf::install_paths::{BinaryProvenance, InstallLayout, DEFAULT_INSTALL_DIR};
 use openblockperf::update_cmd::{run_update, UpdateOptions};
 use std::path::PathBuf;
 use tracing::info;
-use tracing_subscriber::EnvFilter;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -159,10 +158,6 @@ fn overrides_from(
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::from_default_env().add_directive("info".parse()?))
-        .init();
-
     let cli = Cli::parse();
 
     match &cli.command {
@@ -178,6 +173,10 @@ async fn main() -> Result<()> {
             local_artifact_dir,
             allow_replace_local,
         } => {
+            // Lightweight default filter for update path (no config required).
+            let _ = tracing_subscriber::fmt()
+                .with_env_filter(env_filter_for_settings("warn")?)
+                .try_init();
             return run_update(UpdateOptions {
                 install_dir: install_dir.clone(),
                 check_only: *check,
@@ -245,6 +244,9 @@ async fn main() -> Result<()> {
         node_systemd_unit,
     );
     let settings = load_settings(config_path.as_deref(), overrides)?;
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(env_filter_for_settings(&settings.log_level)?)
+        .try_init();
 
     match cli.command {
         Commands::Version | Commands::Update { .. } => unreachable!(),
@@ -252,6 +254,7 @@ async fn main() -> Result<()> {
             info!(
                 network = settings.network.as_str(),
                 node = %settings.node_name,
+                log_level = %settings.log_level,
                 "starting blockperf"
             );
             Blockperf::new(settings).start().await

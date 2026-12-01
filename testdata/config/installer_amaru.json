@@ -6,7 +6,7 @@
   "api_request_timeout_ms": 8000,
   "api_request_retries": 2,
   "network": "preview",
-  "log_level": "WARNING",
+  "log_level": "warn",
   "node_name": "amaru-relay-test",
   "node_kind": "amaru",
   "node_config": "",
@@ -17,7 +17,7 @@
   "local_addr": "0.0.0.0",
   "local_port": 3000,
   "obfuscate_ips": [],
-  "ekg_url": "http://localhost:12798/metrics",
+  "ekg_url": "http://127.0.0.1:8889/metrics",
   "sync_check_enabled": false,
   "sync_check_interval": 15,
   "sync_check_threshold": 99.9,
@@ -30,5 +30,12 @@
   "peer_prune_idle_seconds": 600,
   "local_metrics_enabled": false,
   "local_metrics_bind": "127.0.0.1",
-  "local_metrics_port": 14041
+  "local_metrics_port": 14041,
+  "features": {
+    "blocksample": true,
+    "peerevents": false,
+    "nodestats": false,
+    "hoststats": false,
+    "peer_traceroute": false
+  }
 }

@@ -7,6 +7,7 @@ use crate::config::AppSettings;
 use crate::ekg::EkgClient;
 use crate::events::{parse_event, EventError, ParsedEvent};
 use crate::logreader::{make_log_reader, NodeLogReader};
+use crate::node_version::resolve_node_version;
 use crate::peer_tracker::PeerTracker;
 use anyhow::Result;
 use futures::StreamExt;
@@ -90,6 +91,28 @@ impl Blockperf {
         let pending_reports: Arc<Mutex<Vec<crate::peer_tracker::PeerReport>>> =
             Arc::new(Mutex::new(Vec::new()));
 
+        let features = settings.features.clone();
+        info!(
+            blocksample = features.blocksample,
+            peerevents = features.peerevents,
+            nodestats = features.nodestats,
+            hoststats = features.hoststats,
+            peer_traceroute = features.peer_traceroute,
+            "collector features"
+        );
+        if !features.peerevents {
+            info!("peerevents not enabled");
+        }
+        if features.nodestats {
+            warn!("features.nodestats enabled but not implemented yet");
+        }
+        if features.hoststats {
+            warn!("features.hoststats enabled but not implemented yet");
+        }
+        if features.peer_traceroute {
+            warn!("features.peer_traceroute enabled but not implemented yet");
+        }
+
         let mut set = tokio::task::JoinSet::new();
 
         {
@@ -113,7 +136,7 @@ impl Blockperf {
             );
         }
 
-        {
+        if features.blocksample || features.peerevents {
             let settings = settings.clone();
             let tracker = tracker.clone();
             let groups = groups.clone();
@@ -125,7 +148,7 @@ impl Blockperf {
             });
         }
 
-        {
+        if features.blocksample {
             let settings = settings.clone();
             let groups = groups.clone();
             let api = api.clone();
@@ -133,7 +156,7 @@ impl Blockperf {
             set.spawn(async move { send_block_samples(settings, groups, api, cancel).await });
         }
 
-        {
+        if features.peerevents {
             let tracker = tracker.clone();
             let api = api.clone();
             let pending_reports = pending_reports.clone();
@@ -149,11 +172,7 @@ impl Blockperf {
             set.spawn(async move { refresh_api_endpoints(api, cancel).await });
         }
 
-        {
-            let tracker = tracker.clone();
-            let cancel = cancel.clone();
-            set.spawn(async move { peer_stats_loop(tracker, cancel).await });
-        }
+        // No periodic peer-tracker chatter when peerevents are off.
 
         while let Some(joined) = set.join_next().await {
             match joined {
@@ -202,34 +221,24 @@ async fn send_clientinfo_task(
         }
     }
 
-    let ekg = EkgClient::new(&settings.ekg_url).ok();
     let mut delay = Duration::from_secs(10);
     let max_delay = Duration::from_secs(60);
     loop {
         if cancel.is_cancelled() {
             return Ok(());
         }
-        let node_version = if let Some(ekg) = &ekg {
-            match ekg.get_node_version().await {
-                Ok(v) => v,
-                Err(e) => {
-                    if !settings.sync_check_enabled {
-                        // Amaru / no EKG: still report client, version unknown.
-                        warn!(error = %e, "node version unavailable; sending unknown");
-                        "unknown".to_string()
-                    } else {
-                        warn!(error = %e, "EKG node version failed; retrying");
-                        tokio::select! {
-                            _ = cancel.cancelled() => return Ok(()),
-                            _ = tokio::time::sleep(delay) => {}
-                        }
-                        delay = (delay + Duration::from_secs(10)).min(max_delay);
-                        continue;
-                    }
+        let node_version = {
+            let v = resolve_node_version(&settings).await;
+            if v == "unknown" && settings.sync_check_enabled {
+                warn!("EKG node version failed; retrying");
+                tokio::select! {
+                    _ = cancel.cancelled() => return Ok(()),
+                    _ = tokio::time::sleep(delay) => {}
                 }
+                delay = (delay + Duration::from_secs(10)).min(max_delay);
+                continue;
             }
-        } else {
-            "unknown".to_string()
+            v
         };
 
         let result = {
@@ -359,31 +368,43 @@ async fn process_events(
 
         if kind == "amaru" || (kind == "auto" && amaru) {
             let mut batch = Vec::new();
-            match amaru_bridge.parse_block_events(&raw) {
-                Ok(Some(events)) => batch = events,
-                Ok(None) => {}
-                Err(e) => {
-                    warn!(error = %e, "invalid amaru block event");
+            if settings.features.blocksample {
+                match amaru_bridge.parse_block_events(&raw) {
+                    Ok(Some(events)) => batch = events,
+                    Ok(None) => {}
+                    Err(e) => {
+                        warn!(error = %e, "invalid amaru block event");
+                    }
                 }
             }
-            let peer_reports = {
-                let mut t = tracker.lock().await;
-                amaru_bridge.apply_message(&mut t, &raw)
-            };
-            pending_reports.lock().await.extend(peer_reports);
+            if settings.features.peerevents {
+                let peer_reports = {
+                    let mut t = tracker.lock().await;
+                    amaru_bridge.apply_message(&mut t, &raw)
+                };
+                pending_reports.lock().await.extend(peer_reports);
+            }
             for parsed in batch {
                 match parsed {
                     ParsedEvent::DownloadedHeader(ref e) => {
+                        if !settings.features.blocksample {
+                            continue;
+                        }
                         let hash = e.block_hash.clone();
                         let mut groups = groups.lock().await;
                         let group = groups
                             .entry(hash.clone())
                             .or_insert_with(|| BlockSampleGroup::new(hash, (*settings).clone()));
                         let _ = group.add_parsed(ParsedEvent::DownloadedHeader(e.clone()));
-                        let mut t = tracker.lock().await;
-                        let _ = t.touch_signal_addr(&e.endpoints.remote_addr, e.at);
+                        if settings.features.peerevents {
+                            let mut t = tracker.lock().await;
+                            let _ = t.touch_signal_addr(&e.endpoints.remote_addr, e.at);
+                        }
                     }
                     ParsedEvent::SendFetchRequest(ref e) => {
+                        if !settings.features.blocksample {
+                            continue;
+                        }
                         let hash = e.block_hash.clone();
                         let mut groups = groups.lock().await;
                         let group = groups
@@ -392,15 +413,23 @@ async fn process_events(
                         let _ = group.add_parsed(ParsedEvent::SendFetchRequest(e.clone()));
                     }
                     ParsedEvent::CompletedBlockFetch(ref e) => {
+                        if !settings.features.blocksample {
+                            continue;
+                        }
                         let hash = e.block_hash.clone();
                         let mut groups = groups.lock().await;
                         if let Some(group) = groups.get_mut(&hash) {
                             let _ = group.add_parsed(ParsedEvent::CompletedBlockFetch(e.clone()));
                         }
-                        let mut t = tracker.lock().await;
-                        let _ = t.touch_signal_addr(&e.endpoints.remote_addr, e.at);
+                        if settings.features.peerevents {
+                            let mut t = tracker.lock().await;
+                            let _ = t.touch_signal_addr(&e.endpoints.remote_addr, e.at);
+                        }
                     }
                     ParsedEvent::ChainAdopt(ref e) => {
+                        if !settings.features.blocksample {
+                            continue;
+                        }
                         let hash = e.block_hash.clone();
                         let mut groups = groups.lock().await;
                         if let Some(group) = groups.get_mut(&hash) {
@@ -425,16 +454,24 @@ async fn process_events(
         for parsed in batch {
             match parsed {
                 ParsedEvent::DownloadedHeader(ref e) => {
+                    if !settings.features.blocksample {
+                        continue;
+                    }
                     let hash = e.block_hash.clone();
                     let mut groups = groups.lock().await;
                     let group = groups
                         .entry(hash.clone())
                         .or_insert_with(|| BlockSampleGroup::new(hash, (*settings).clone()));
                     let _ = group.add_parsed(ParsedEvent::DownloadedHeader(e.clone()));
-                    let mut t = tracker.lock().await;
-                    let _ = t.touch_signal_addr(&e.endpoints.remote_addr, e.at);
+                    if settings.features.peerevents {
+                        let mut t = tracker.lock().await;
+                        let _ = t.touch_signal_addr(&e.endpoints.remote_addr, e.at);
+                    }
                 }
                 ParsedEvent::SendFetchRequest(ref e) => {
+                    if !settings.features.blocksample {
+                        continue;
+                    }
                     let hash = e.block_hash.clone();
                     let mut groups = groups.lock().await;
                     let group = groups
@@ -443,15 +480,23 @@ async fn process_events(
                     let _ = group.add_parsed(ParsedEvent::SendFetchRequest(e.clone()));
                 }
                 ParsedEvent::CompletedBlockFetch(ref e) => {
+                    if !settings.features.blocksample {
+                        continue;
+                    }
                     let hash = e.block_hash.clone();
                     let mut groups = groups.lock().await;
                     if let Some(group) = groups.get_mut(&hash) {
                         let _ = group.add_parsed(ParsedEvent::CompletedBlockFetch(e.clone()));
                     }
-                    let mut t = tracker.lock().await;
-                    let _ = t.touch_signal_addr(&e.endpoints.remote_addr, e.at);
+                    if settings.features.peerevents {
+                        let mut t = tracker.lock().await;
+                        let _ = t.touch_signal_addr(&e.endpoints.remote_addr, e.at);
+                    }
                 }
                 ParsedEvent::ChainAdopt(ref e) => {
+                    if !settings.features.blocksample {
+                        continue;
+                    }
                     let hash = e.block_hash.clone();
                     let mut groups = groups.lock().await;
                     if let Some(group) = groups.get_mut(&hash) {
@@ -459,6 +504,9 @@ async fn process_events(
                     }
                 }
                 ParsedEvent::HandshakeSuccess(ref h) => {
+                    if !settings.features.peerevents {
+                        continue;
+                    }
                     let reports = {
                         let mut t = tracker.lock().await;
                         t.open_handshake(
@@ -477,6 +525,9 @@ async fn process_events(
                     pending_reports.lock().await.extend(reports);
                 }
                 ParsedEvent::Peer(ref p) => {
+                    if !settings.features.peerevents {
+                        continue;
+                    }
                     let reports = {
                         let mut t = tracker.lock().await;
                         t.apply_event(p)
@@ -484,6 +535,9 @@ async fn process_events(
                     pending_reports.lock().await.extend(reports);
                 }
                 ParsedEvent::NetworkLifecycle(ref n) => {
+                    if !settings.features.peerevents {
+                        continue;
+                    }
                     let reports = {
                         let mut t = tracker.lock().await;
                         if n.start {
@@ -551,8 +605,21 @@ async fn send_block_samples(
         }
         for (_, sample) in ready {
             let mut api = api.lock().await;
-            if let Err(e) = api.submit_blocksample(&sample).await {
-                warn!(error = %e, "submit blocksample failed");
+            match api.submit_blocksample(&sample).await {
+                Ok(()) => {
+                    let hash5: String = sample.block_hash.chars().take(5).collect();
+                    let d1 = sample.header_delta;
+                    let d2 = sample.block_request_delta;
+                    let d3 = sample.block_response_delta;
+                    let d4 = sample.block_adopt_delta;
+                    let total = d1 + d2 + d3 + d4;
+                    info!(
+                        "blocksample submitted {hash5} #{n} slot {slot}: 0 > {d1} > {d2} > {d3} > {d4} ms ({total} total)",
+                        n = sample.block_number,
+                        slot = sample.slot,
+                    );
+                }
+                Err(e) => warn!(error = %e, "submit blocksample failed"),
             }
         }
     }
@@ -605,22 +672,3 @@ async fn refresh_api_endpoints(
     }
 }
 
-async fn peer_stats_loop(
-    tracker: Arc<Mutex<PeerTracker>>,
-    cancel: CancellationToken,
-) -> Result<()> {
-    let mut tick = interval(Duration::from_secs(30));
-    loop {
-        tokio::select! {
-            _ = cancel.cancelled() => return Ok(()),
-            _ = tick.tick() => {}
-        }
-        let t = tracker.lock().await;
-        info!(
-            open = t.open_count(),
-            useful = t.useful_count(),
-            generation = t.node_generation,
-            "peer tracker"
-        );
-    }
-}

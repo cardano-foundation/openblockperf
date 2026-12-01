@@ -142,8 +142,11 @@ Written keys:
 - `api_request_timeout_ms` (default `8000`)
 - `api_request_retries` (default `2`)
 - `network`
-- `log_level` (installer note only; service log level is
-  `OPENBLOCKPERF_LOG_LEVEL` / CLI. Default written: `WARNING`)
+- `log_level` (Rust levels: `error|warn|info|debug|trace`; default
+  `warn`. Accepts `RUST_LOG`, then config `log_level` overwrites)
+- `features` object: `blocksample`, `peerevents`, `nodestats`,
+  `hoststats`, `peer_traceroute` (booleans; nodestats/hoststats/
+  traceroute not implemented yet)
 - `node_name`
 - `node_config` (path to cardano-node `config.json`; installer note,
   ignored by AppSettings)

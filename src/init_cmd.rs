@@ -213,6 +213,14 @@ fn apply_init_overrides(settings: &mut AppSettings, opts: &InitOptions) -> Resul
     if let Some(p) = &opts.tracer_log_file {
         settings.tracer_log_file = Some(p.clone());
     }
+    if settings.node_kind == "amaru" {
+        // Product default until Amaru network stack emits peerevents.
+        settings.features.peerevents = false;
+        settings.sync_check_enabled = false;
+        if settings.ekg_url.contains("12798") {
+            settings.ekg_url = "http://127.0.0.1:8889/metrics".into();
+        }
+    }
     settings.validate()?;
     Ok(())
 }
@@ -251,6 +259,7 @@ fn print_logging_suggestions(settings: &AppSettings) {
 }
 
 fn render_config_json(settings: &AppSettings) -> Result<String> {
+    let features = &settings.features;
     let v = serde_json::json!({
         "api_key": settings.api_key,
         "api_url": settings.api_url,
@@ -258,6 +267,7 @@ fn render_config_json(settings: &AppSettings) -> Result<String> {
         "api_request_timeout_ms": settings.api_request_timeout_ms,
         "api_request_retries": settings.api_request_retries,
         "network": settings.network.as_str(),
+        "log_level": settings.log_level,
         "node_name": settings.node_name,
         "node_kind": settings.node_kind,
         "node_systemd_unit": settings.node_systemd_unit,
@@ -275,12 +285,19 @@ fn render_config_json(settings: &AppSettings) -> Result<String> {
         "min_age": settings.min_age,
         "peer_event_stable_seconds": settings.peer_event_stable_seconds,
         "peer_signal_ttl_seconds": settings.peer_signal_ttl_seconds,
-        "peer_traceroute_enabled": settings.peer_traceroute_enabled,
+        "peer_traceroute_enabled": features.peer_traceroute,
         "peer_count_stats_interval": settings.peer_count_stats_interval,
         "peer_prune_idle_seconds": settings.peer_prune_idle_seconds,
         "local_metrics_enabled": settings.local_metrics_enabled,
         "local_metrics_bind": settings.local_metrics_host,
         "local_metrics_port": settings.local_metrics_port,
+        "features": {
+            "blocksample": features.blocksample,
+            "peerevents": features.peerevents,
+            "nodestats": features.nodestats,
+            "hoststats": features.hoststats,
+            "peer_traceroute": features.peer_traceroute,
+        },
     });
     Ok(serde_json::to_string_pretty(&v)?)
 }

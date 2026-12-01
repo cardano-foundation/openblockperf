@@ -61,6 +61,31 @@ impl Network {
 
 pub const DEFAULT_API_SRV: &str = "_obpf._tcp.network.cardano.org";
 
+/// Operator toggles for collector functions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeatureFlags {
+    pub blocksample: bool,
+    pub peerevents: bool,
+    /// Node process stats (version + RSS); not implemented yet when enabled.
+    pub nodestats: bool,
+    /// Host resource stats (CPU/mem/disk); not implemented yet when enabled.
+    pub hoststats: bool,
+    /// TCP traceroute enrichment on peerevents; requires peerevents.
+    pub peer_traceroute: bool,
+}
+
+impl Default for FeatureFlags {
+    fn default() -> Self {
+        Self {
+            blocksample: true,
+            peerevents: true,
+            nodestats: false,
+            hoststats: false,
+            peer_traceroute: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AppSettings {
     pub api_url: Option<String>,
@@ -71,6 +96,7 @@ pub struct AppSettings {
     pub peer_event_stable_seconds: u64,
     pub peer_signal_ttl_seconds: u64,
     pub peer_prune_idle_seconds: u64,
+    /// Legacy alias of `features.peer_traceroute` (kept for older configs).
     pub peer_traceroute_enabled: bool,
     pub peer_count_stats_interval: u64,
     pub block_sample_check_interval: u64,
@@ -84,6 +110,7 @@ pub struct AppSettings {
     pub logfile_host_filter: String,
     pub tracer_log_file: Option<PathBuf>,
     pub node_kind: String,
+    /// Prometheus text scrape URL (Haskell EKG or Amaru OTEL exporter).
     pub ekg_url: String,
     pub sync_check_interval: u64,
     pub sync_check_enabled: bool,
@@ -95,6 +122,9 @@ pub struct AppSettings {
     pub local_metrics_enabled: bool,
     pub local_metrics_host: String,
     pub local_metrics_port: u16,
+    /// Rust log level: error|warn|info|debug|trace. Final override after RUST_LOG.
+    pub log_level: String,
+    pub features: FeatureFlags,
 }
 
 impl Default for AppSettings {
@@ -132,6 +162,8 @@ impl Default for AppSettings {
             local_metrics_enabled: false,
             local_metrics_host: "127.0.0.1".into(),
             local_metrics_port: 14041,
+            log_level: "warn".into(),
+            features: FeatureFlags::default(),
         }
     }
 }
@@ -161,8 +193,42 @@ impl AppSettings {
         if self.local_port == 0 {
             bail!("local_port must be 1..=65535");
         }
+        normalize_log_level(&self.log_level).map(|_| ())?;
+        if self.features.peer_traceroute && !self.features.peerevents {
+            bail!("features.peer_traceroute requires features.peerevents");
+        }
         Ok(())
     }
+}
+
+/// Normalize config / installer spellings to a Rust `tracing` level name.
+pub fn normalize_log_level(raw: &str) -> Result<String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "error" => Ok("error".into()),
+        "warn" | "warning" => Ok("warn".into()),
+        "info" => Ok("info".into()),
+        "debug" => Ok("debug".into()),
+        "trace" => Ok("trace".into()),
+        other => bail!(
+            "log_level must be error|warn|info|debug|trace (got {other:?})"
+        ),
+    }
+}
+
+/// Build an [`EnvFilter`]: default `warn`, then `RUST_LOG` if set, then config level.
+pub fn env_filter_for_settings(log_level: &str) -> Result<tracing_subscriber::EnvFilter> {
+    use tracing_subscriber::EnvFilter;
+    let level = normalize_log_level(log_level)?;
+    let mut filter = EnvFilter::new("warn");
+    if let Ok(rust_log) = std::env::var("RUST_LOG") {
+        if !rust_log.trim().is_empty() {
+            filter = EnvFilter::try_new(rust_log)
+                .map_err(|e| anyhow!("invalid RUST_LOG: {e}"))?;
+        }
+    }
+    // Config is the final overwrite (global directive last).
+    filter = filter.add_directive(level.parse().map_err(|e| anyhow!("log_level: {e}"))?);
+    Ok(filter)
 }
 
 /// Optional CLI / env overrides applied after the config file.
@@ -405,8 +471,11 @@ fn merge_config_value(settings: &mut AppSettings, value: &serde_json::Value) -> 
     if let Some(v) = obj.get("peer_prune_idle_seconds") {
         settings.peer_prune_idle_seconds = require_u64(v, "peer_prune_idle_seconds")?;
     }
+    let mut saw_peer_traceroute_top = false;
     if let Some(v) = obj.get("peer_traceroute_enabled") {
         settings.peer_traceroute_enabled = require_bool(v, "peer_traceroute_enabled")?;
+        settings.features.peer_traceroute = settings.peer_traceroute_enabled;
+        saw_peer_traceroute_top = true;
     }
     if let Some(v) = obj.get("peer_count_stats_interval") {
         settings.peer_count_stats_interval = require_u64(v, "peer_count_stats_interval")?;
@@ -433,6 +502,44 @@ fn merge_config_value(settings: &mut AppSettings, value: &serde_json::Value) -> 
             bail!("local_metrics_port must be 1..=65535, got {n}");
         }
         settings.local_metrics_port = n as u16;
+    }
+    if let Some(v) = obj.get("log_level") {
+        let raw = require_string(v, "log_level")?;
+        settings.log_level = normalize_log_level(&raw)?;
+    }
+    if let Some(v) = obj.get("features") {
+        merge_features(&mut settings.features, v)?;
+        if !saw_peer_traceroute_top {
+            settings.peer_traceroute_enabled = settings.features.peer_traceroute;
+        } else {
+            // Top-level peer_traceroute_enabled wins if both present.
+            settings.features.peer_traceroute = settings.peer_traceroute_enabled;
+        }
+    }
+    Ok(())
+}
+
+fn merge_features(flags: &mut FeatureFlags, value: &serde_json::Value) -> Result<()> {
+    let obj = value
+        .as_object()
+        .ok_or_else(|| anyhow!("features must be an object"))?;
+    if let Some(v) = obj.get("blocksample") {
+        flags.blocksample = require_bool(v, "features.blocksample")?;
+    }
+    if let Some(v) = obj.get("peerevents") {
+        flags.peerevents = require_bool(v, "features.peerevents")?;
+    }
+    if let Some(v) = obj.get("nodestats") {
+        flags.nodestats = require_bool(v, "features.nodestats")?;
+    }
+    if let Some(v) = obj.get("hoststats") {
+        flags.hoststats = require_bool(v, "features.hoststats")?;
+    }
+    if let Some(v) = obj
+        .get("peer_traceroute")
+        .or_else(|| obj.get("traceroute"))
+    {
+        flags.peer_traceroute = require_bool(v, "features.peer_traceroute")?;
     }
     Ok(())
 }
@@ -634,6 +741,30 @@ mod tests {
         assert_eq!(settings.node_unit_name, "amaru.service");
         assert!(settings.logfile_host_filter.is_empty());
         assert_eq!(settings.peer_count_stats_interval, 5);
+        assert_eq!(settings.log_level, "warn");
+        assert!(settings.features.blocksample);
+        assert!(!settings.features.peerevents);
+        assert_eq!(settings.ekg_url, "http://127.0.0.1:8889/metrics");
+    }
+
+    #[test]
+    fn log_level_warning_normalizes_and_features_merge() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("feat.json");
+        std::fs::write(
+            &path,
+            r#"{
+              "log_level": "WARNING",
+              "features": { "peerevents": false, "nodestats": true },
+              "local_port": 3001
+            }"#,
+        )
+        .unwrap();
+        let settings = load_settings(Some(&path), CliOverrides::default()).unwrap();
+        assert_eq!(settings.log_level, "warn");
+        assert!(!settings.features.peerevents);
+        assert!(settings.features.nodestats);
+        assert!(settings.features.blocksample);
     }
 
     #[test]
