@@ -1243,6 +1243,7 @@ dependencies = [
  "hex",
  "hickory-resolver",
  "hostname",
+ "libc",
  "rand 0.8.8",
  "regex",
  "reqwest",

@@ -9,6 +9,7 @@ use crate::events::{parse_event, EventError, ParsedEvent};
 use crate::logreader::{make_log_reader, NodeLogReader};
 use crate::node_version::resolve_node_version;
 use crate::peer_tracker::PeerTracker;
+use crate::sysstats;
 use anyhow::Result;
 use futures::StreamExt;
 use std::collections::HashMap;
@@ -103,12 +104,6 @@ impl Blockperf {
         if !features.peerevents {
             info!("peerevents not enabled");
         }
-        if features.nodestats {
-            warn!("features.nodestats enabled but not implemented yet");
-        }
-        if features.hoststats {
-            warn!("features.hoststats enabled but not implemented yet");
-        }
         if features.peer_traceroute {
             warn!("features.peer_traceroute enabled but not implemented yet");
         }
@@ -170,6 +165,12 @@ impl Blockperf {
             let api = api.clone();
             let cancel = cancel.clone();
             set.spawn(async move { refresh_api_endpoints(api, cancel).await });
+        }
+
+        if features.nodestats || features.hoststats {
+            let settings = settings.clone();
+            let cancel = cancel.clone();
+            set.spawn(async move { stats_loop(settings, cancel).await });
         }
 
         // No periodic peer-tracker chatter when peerevents are off.
@@ -669,6 +670,19 @@ async fn refresh_api_endpoints(
         if let Err(e) = api.refresh_endpoints().await {
             warn!(error = %e, "endpoint refresh failed");
         }
+    }
+}
+
+/// Periodic nodestats / hoststats (console for now; submit later).
+async fn stats_loop(settings: Arc<AppSettings>, cancel: CancellationToken) -> Result<()> {
+    let secs = settings.stats_interval_secs.max(1);
+    let mut tick = interval(Duration::from_secs(secs));
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => return Ok(()),
+            _ = tick.tick() => {}
+        }
+        sysstats::collect_and_log(&settings).await;
     }
 }
 

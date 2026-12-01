@@ -125,6 +125,10 @@ pub struct AppSettings {
     /// Rust log level: error|warn|info|debug|trace. Final override after RUST_LOG.
     pub log_level: String,
     pub features: FeatureFlags,
+    /// Interval for nodestats/hoststats log (and future submit). Default 3600.
+    pub stats_interval_secs: u64,
+    /// Filesystem path for hoststats disk usage (default `/`).
+    pub stats_disk_path: String,
 }
 
 impl Default for AppSettings {
@@ -164,6 +168,8 @@ impl Default for AppSettings {
             local_metrics_port: 14041,
             log_level: "warn".into(),
             features: FeatureFlags::default(),
+            stats_interval_secs: crate::sysstats::DEFAULT_STATS_INTERVAL_SECS,
+            stats_disk_path: "/".into(),
         }
     }
 }
@@ -196,6 +202,9 @@ impl AppSettings {
         normalize_log_level(&self.log_level).map(|_| ())?;
         if self.features.peer_traceroute && !self.features.peerevents {
             bail!("features.peer_traceroute requires features.peerevents");
+        }
+        if self.stats_interval_secs == 0 {
+            bail!("stats_interval_secs must be >= 1");
         }
         Ok(())
     }
@@ -515,6 +524,12 @@ fn merge_config_value(settings: &mut AppSettings, value: &serde_json::Value) -> 
             // Top-level peer_traceroute_enabled wins if both present.
             settings.features.peer_traceroute = settings.peer_traceroute_enabled;
         }
+    }
+    if let Some(v) = obj.get("stats_interval_secs") {
+        settings.stats_interval_secs = require_u64(v, "stats_interval_secs")?;
+    }
+    if let Some(v) = obj.get("stats_disk_path") {
+        settings.stats_disk_path = require_string(v, "stats_disk_path")?;
     }
     Ok(())
 }
