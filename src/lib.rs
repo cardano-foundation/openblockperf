@@ -18,6 +18,7 @@ pub mod install_paths;
 pub mod integration;
 pub mod ip_obfuscate;
 pub mod logreader;
+pub mod node_logging;
 pub mod node_version;
 pub mod sysstats;
 pub mod peer;

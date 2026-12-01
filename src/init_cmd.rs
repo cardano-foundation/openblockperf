@@ -79,12 +79,18 @@ pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()
         println!("suggested node_unit_name={}", settings.node_unit_name);
     }
 
+    let mut logging_readiness = None;
     if !opts.skip_doctor {
         let report = run_doctor(&settings, DoctorOptions::default()).await?;
         report.print_human();
-        if report.source_access == EvidenceKind::ConfigError && !opts.yes {
-            bail!("doctor reported a configuration error; fix source access or re-run with --yes to apply anyway");
+        let logging_cfg_err = report
+            .logging_readiness
+            .as_ref()
+            .is_some_and(|r| r.has_config_error);
+        if (report.source_access == EvidenceKind::ConfigError || logging_cfg_err) && !opts.yes {
+            bail!("doctor reported a configuration error; fix source access / node logging or re-run with --yes to apply anyway");
         }
+        logging_readiness = report.logging_readiness;
     }
 
     let unit_body = render_service_unit(&layout, &opts, &settings)?;
@@ -100,16 +106,15 @@ pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()
 
     if opts.apply_node_logging {
         println!(
-            "node logging changes: operator approved apply (AMARU_LOG / TraceOptions). \
+            "node logging changes: operator approved apply (AMARU_LOG_JSON / AMARU_TRACE / TraceOptions). \
              init does not rewrite node unit files automatically; print suggestions only."
         );
-        print_logging_suggestions(&settings);
     } else {
         println!(
             "node logging: left unchanged (pass --apply-node-logging after reviewing suggestions)."
         );
-        print_logging_suggestions(&settings);
     }
+    print_logging_suggestions(&settings, logging_readiness.as_ref());
 
     if opts.dry_run {
         println!("dry-run: no files written");
@@ -240,20 +245,34 @@ fn default_journal_unit(kind: &str) -> &'static str {
     }
 }
 
-fn print_logging_suggestions(settings: &AppSettings) {
-    match settings.node_kind.as_str() {
-        "amaru" => {
-            println!("  suggested: AMARU_LOG=info,amaru::blockperf=debug");
-            println!("  suggested: enable JSON traces (AMARU_WITH_JSON_TRACES / --with-json-traces)");
+fn print_logging_suggestions(
+    settings: &AppSettings,
+    readiness: Option<&crate::node_logging::LoggingReadiness>,
+) {
+    let owned;
+    let r = match readiness {
+        Some(r) => r,
+        None => {
+            owned = crate::node_logging::LoggingReadiness {
+                findings: vec![],
+                startup: crate::node_logging::StartupContext {
+                    node_kind: settings.node_kind.clone(),
+                    ..Default::default()
+                },
+                has_config_error: false,
+            };
+            &owned
         }
-        _ => {
-            println!("  suggested: TraceOptions per docs/blockperf-traceoptions.md");
-            println!(
-                "  journal unit={} logfile={:?} host_filter={:?}",
-                settings.node_unit_name,
-                settings.tracer_log_file,
-                settings.logfile_host_filter
-            );
+    };
+    for line in r.suggestions(settings) {
+        println!("  suggested: {line}");
+    }
+    for f in &r.findings {
+        if f.kind == EvidenceKind::ConfigError {
+            println!("  finding: [{:?}] {}: {}", f.kind, f.topic, f.detail);
+            if let Some(a) = &f.next_action {
+                println!("    next: {a}");
+            }
         }
     }
 }

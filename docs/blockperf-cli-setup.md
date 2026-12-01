@@ -10,8 +10,10 @@ binary (or accept `LOCAL_BINARY` / `--binary`), then delegate.
 2. `blockperf doctor` is read-only and local: no registration, no telemetry.
 3. `blockperf init` reuses doctor diagnostics and existing `register-*` commands.
 4. `blockperf update` is the shared upgrade path (interactive, `--yes`, shell `--update`).
-5. Node TraceOptions / `AMARU_LOG` change only with explicit `--apply-node-logging`
-   approval (suggestions are always printed; node units are not rewritten by default).
+5. Node TraceOptions / `AMARU_LOG_JSON` + `AMARU_TRACE` change only with explicit
+   `--apply-node-logging` approval (suggestions are always printed; node units
+   are not rewritten by default). Doctor, init, and collector startup share one
+   log-based readiness check (`src/node_logging.rs`).
 
 ## Config axes
 
@@ -37,9 +39,10 @@ blockperf doctor --follow 30
 ```
 
 Reports: source access, log format, detected node, peer/block signal counts,
-whether a complete sample was observed. Distinguishes **config error** vs
-**insufficient evidence** in a quiet window; each actionable finding has a
-next step.
+whether a complete sample was observed, and node-logging readiness (Amaru
+`trace.filter` / `AMARU_TRACE` with `amaru::openblockperf=debug`, Haskell
+startup markers). Distinguishes **config error** vs **insufficient evidence**
+in a quiet window; each actionable finding has a next step.
 
 ## init
 

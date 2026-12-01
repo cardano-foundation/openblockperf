@@ -1,12 +1,13 @@
 # Amaru log parsing
 
 Companion to [haskell-log-parsing.md](haskell-log-parsing.md).
-Amaru #1683 (`improve oBPF traces`, 2026-11-22) adds field-complete
-`amaru::blockperf` steps.
+Field-complete openblockperf steps land on target `amaru::openblockperf`
+(older fixtures may still say `amaru::blockperf`; the client matches
+`fields.message`).
 
-## Verdict (2026-11-23)
+## Verdict (2026-12-02)
 
-1. **Blocksamples: yes.** Four DEBUG steps on `amaru::blockperf`
+1. **Blocksamples: yes.** Four DEBUG steps on `amaru::openblockperf`
    (`header.announced` → `block.requested` → `block.received` →
    `block.adopted`) fill a complete `BlockSampleGroup`. Join
    `tip.adopt.adopt_kind` when present for fork vs roll-forward.
@@ -15,16 +16,14 @@ Amaru #1683 (`improve oBPF traces`, 2026-11-22) adds field-complete
    (`TODO(amaru-peers)` in `src/amaru.rs`). Product peerevents stay
    off until Amaru's network stack emits a stable peer lifecycle
    surface. No dual IG+PS Warm/Hot tracks.
-3. **Operator must enable blockperf DEBUG**, e.g.
-   `AMARU_LOG=info,amaru::blockperf=debug` (always DEBUG after #1683,
-   including while live).
-4. **Node version (interim):** prefer Prometheus text metrics exported
-   via Amaru OpenTelemetry (`cardano_node_metrics_cardano_build_info`
-   labels) when an OTEL collector scrape URL is reachable (`ekg_url`,
-   default installer `http://127.0.0.1:8889/metrics`, needs
-   `AMARU_LOG_OTLP=true`). Fallbacks: systemd unit MainPID
-   `/proc/<pid>/exe --version`, then ExecStart on-disk binary
-   `--version`.
+3. **Operator must enable JSON + openblockperf DEBUG**:
+   `AMARU_LOG_JSON=true` and `AMARU_TRACE` must include
+   `amaru::openblockperf=debug`. Doctor watches the startup
+   `trace.filter` line (`var=AMARU_TRACE`).
+4. **Node version:** prefer startup `build.version` / `run` lines (also
+   merged into hourly host_/node_ stats). Fallback: Prometheus OTEL
+   scrape (`ekg_url`, needs `AMARU_LOG_OTLP=true`), then MainPID
+   `/proc/<pid>/exe --version`, then ExecStart on-disk `--version`.
 
 Older INFO-only scrape notes below remain useful as a historical map of
 message names; they are not a live product requirement until Amaru
@@ -183,7 +182,7 @@ Replay marker candidate: `"message":"peer_selection.connect_initial"` or
 2. Session keying uses addr:port (not `conn_id` as primary FSM key).
 3. `remote_use` / `disconnecting` are not required for v0 submit.
 4. `tip.adopt` is fork hint only; blocksample deltas come from
-   `amaru::blockperf` DEBUG steps (Amaru #1683), not from tip.adopt alone.
+   `amaru::openblockperf` DEBUG steps, not from tip.adopt alone.
 
 ---
 
@@ -214,29 +213,29 @@ Or run `blockperf-install-amaru.sh` (see [blockperf-install-amaru.md](blockperf-
 default `0.0.0.0:3000`. For logfile mode set `node_unit_name` to `""`
 (Amaru lines have no `host` field). EKG sync gate is Haskell-oriented;
 disable until Amaru has an equivalent. JSON journal lines need
-`AMARU_WITH_JSON_TRACES` (or `--with-json-traces`).
+`AMARU_LOG_JSON=true`.
 
 ## Live / catch-up behaviour
 
-Amaru emits `amaru::blockperf` during catch-up and while live. With
+Amaru emits openblockperf steps during catch-up and while live. With
 `sync_check_enabled: false` (installer default) the collector processes lines
 from connect time. There is no Amaru EKG gate in the client today. If the
 client starts after tip, it only sees new lines (`journalctl --since now` or
 file EOF tail).
 
-Required visibility (typical):
+Required visibility:
 
 ```bash
-AMARU_LOG=info,amaru::blockperf=debug
+AMARU_LOG_JSON=true
+AMARU_TRACE=error,amaru=info,amaru::openblockperf=debug
 ```
 
 Keep peer/session targets at least at INFO so handshake / `local_use` / die
-lines remain. Fixture revision tested in-repo: Amaru #1683 blockperf DEBUG
-shape (see `testdata/amaru/`, sanitized peers).
+lines remain. Fixtures: `testdata/amaru/` (sanitized peers).
 
-## Blocksamples (after Amaru #1683)
+## Blocksamples
 
-Require `amaru::blockperf=debug` (JSON / journal). Map into the same
+Require `amaru::openblockperf=debug` (JSON / journal). Map into the same
 `BlockSampleEvent` types as Haskell:
 
 | Amaru `fields.message` | → client event |

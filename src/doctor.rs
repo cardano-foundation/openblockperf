@@ -6,6 +6,7 @@ use crate::amaru::{is_amaru_message, AmaruPeerBridge};
 use crate::blocksample::BlockSampleGroup;
 use crate::config::AppSettings;
 use crate::events::{parse_event, ParsedEvent};
+use crate::node_logging::{self, assess_lines, LoggingReadiness, StartupContext};
 use crate::peer::EventRole;
 use crate::peer_tracker::PeerTracker;
 use anyhow::{bail, Context, Result};
@@ -17,24 +18,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+pub use crate::node_logging::{EvidenceKind, Finding};
+
 const DEFAULT_MAX_LINES: usize = 500;
 const DEFAULT_WINDOW_SECS: u64 = 300;
 const HARD_MAX_LINES: usize = 5_000;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EvidenceKind {
-    Ok,
-    ConfigError,
-    InsufficientEvidence,
-}
-
-#[derive(Debug, Clone)]
-pub struct Finding {
-    pub kind: EvidenceKind,
-    pub topic: String,
-    pub detail: String,
-    pub next_action: Option<String>,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogFormat {
@@ -66,6 +54,8 @@ pub struct DoctorReport {
     pub signals: SignalCounts,
     pub complete_sample: bool,
     pub findings: Vec<Finding>,
+    pub startup: Option<StartupContext>,
+    pub logging_readiness: Option<LoggingReadiness>,
 }
 
 impl DoctorReport {
@@ -94,6 +84,18 @@ impl DoctorReport {
             "  complete_sample_observed: {}",
             if self.complete_sample { "yes" } else { "no" }
         );
+        if let Some(s) = &self.startup {
+            if s.version.is_some() || !s.listen_addrs.is_empty() || s.amaru_trace_ok {
+                println!(
+                    "  startup: version={} network={:?} listen={:?} amaru_trace_ok={} haskell_startup={}",
+                    s.version.as_deref().unwrap_or("-"),
+                    s.network,
+                    s.listen_addrs,
+                    s.amaru_trace_ok,
+                    s.haskell_startup_seen
+                );
+            }
+        }
         if self.findings.is_empty() {
             println!("  findings: (none)");
         } else {
@@ -145,6 +147,8 @@ pub async fn run_doctor(settings: &AppSettings, opts: DoctorOptions) -> Result<D
         signals: SignalCounts::default(),
         complete_sample: false,
         findings,
+        startup: None,
+        logging_readiness: None,
     };
 
     if report.source_access == EvidenceKind::ConfigError {
@@ -170,7 +174,8 @@ pub async fn run_doctor(settings: &AppSettings, opts: DoctorOptions) -> Result<D
     Ok(report)
 }
 
-async fn collect_source_lines(
+/// Collect recent JSON lines from configured file or journal (shared with runtime).
+pub async fn collect_source_lines(
     settings: &AppSettings,
     opts: &DoctorOptions,
     max_lines: usize,
@@ -391,6 +396,11 @@ fn analyze_lines(settings: &AppSettings, lines: &[Value], report: &mut DoctorRep
         },
     };
 
+    let readiness = assess_lines(settings, lines);
+    report.startup = Some(readiness.startup.clone());
+    report.findings.extend(readiness.findings.iter().cloned());
+    report.logging_readiness = Some(readiness);
+
     if report.log_format == LogFormat::Unknown {
         report.findings.push(Finding {
             kind: EvidenceKind::InsufficientEvidence,
@@ -419,10 +429,12 @@ fn analyze_lines(settings: &AppSettings, lines: &[Value], report: &mut DoctorRep
             detail: "recognized node logs but no block propagation or peer session signals in window"
                 .into(),
             next_action: Some(match report.detected_node.as_str() {
-                "amaru" => {
-                    "enable AMARU_LOG=info,amaru::blockperf=debug and keep peer targets at INFO"
-                        .into()
-                }
+                "amaru" => format!(
+                    "set {} and {} (must include {}), restart Amaru",
+                    node_logging::AMARU_LOG_JSON_HINT,
+                    node_logging::AMARU_TRACE_HINT,
+                    node_logging::AMARU_OPENBLOCKPERF_FILTER
+                ),
                 _ => {
                     "confirm TraceOptions / cardano-tracer emit ChainSync/BlockFetch and HandshakeSuccess"
                         .into()
@@ -667,5 +679,59 @@ mod tests {
             f.topic == "propagation_signals" && f.kind == EvidenceKind::InsufficientEvidence
         }));
         assert!(!report.complete_sample);
+        assert!(report
+            .startup
+            .as_ref()
+            .is_some_and(|s| s.haskell_startup_seen));
+    }
+
+    #[tokio::test]
+    async fn doctor_amaru_trace_missing_openblockperf_is_config_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("amaru_bad_trace.ndjson");
+        std::fs::write(
+            &path,
+            r#"{"timestamp":"2026-12-01T17:30:04.695990Z","level":"INFO","fields":{"message":"trace.filter","provided_by_user":true,"value":"error,amaru=info,amaru::blockperf=debug","var":"AMARU_TRACE"},"target":"amaru::setup"}
+"#,
+        )
+        .unwrap();
+        let mut settings = base_settings();
+        settings.node_kind = "amaru".into();
+        settings.tracer_log_file = Some(path);
+        let report = run_doctor(&settings, DoctorOptions::default()).await.unwrap();
+        assert_eq!(report.log_format, LogFormat::AmaruJson);
+        assert!(report.findings.iter().any(|f| {
+            f.topic == "amaru_trace" && f.kind == EvidenceKind::ConfigError
+        }));
+        assert!(report
+            .logging_readiness
+            .as_ref()
+            .is_some_and(|r| r.has_config_error));
+    }
+
+    #[tokio::test]
+    async fn doctor_amaru_trace_ok_captures_startup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("amaru_ok_trace.ndjson");
+        std::fs::write(
+            &path,
+            r#"{"timestamp":"2026-12-01T17:30:04.695990Z","level":"INFO","fields":{"message":"trace.filter","provided_by_user":true,"value":"error,amaru=info,amaru::openblockperf=debug","var":"AMARU_TRACE"},"target":"amaru::setup"}
+{"timestamp":"2026-12-01T17:35:21.131413Z","level":"INFO","fields":{"arch":"x86_64","git_commit":"abc","git_dirty":false,"message":"build.version","os":"linux","version":"10.11.0"},"target":"amaru::setup"}
+{"timestamp":"2026-12-01T17:35:23.643986Z","level":"INFO","fields":{"listen_addrs":["0.0.0.0:3000"],"message":"run","n2n_versions":[14,15],"network":"preview","version":"10.11.0"},"target":"amaru::node"}
+"#,
+        )
+        .unwrap();
+        let mut settings = base_settings();
+        settings.node_kind = "amaru".into();
+        settings.tracer_log_file = Some(path);
+        let report = run_doctor(&settings, DoctorOptions::default()).await.unwrap();
+        let startup = report.startup.expect("startup context");
+        assert!(startup.amaru_trace_ok);
+        assert_eq!(startup.network.as_deref(), Some("preview"));
+        assert_eq!(startup.listen_addrs, vec!["0.0.0.0:3000".to_string()]);
+        assert!(!report
+            .logging_readiness
+            .as_ref()
+            .is_some_and(|r| r.has_config_error));
     }
 }

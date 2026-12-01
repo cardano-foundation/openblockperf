@@ -4,9 +4,11 @@ use crate::amaru::{is_amaru_message, AmaruPeerBridge};
 use crate::apiclient::ApiClient;
 use crate::blocksample::BlockSampleGroup;
 use crate::config::AppSettings;
+use crate::doctor::{collect_source_lines, DoctorOptions, EvidenceKind, Finding};
 use crate::ekg::EkgClient;
 use crate::events::{parse_event, EventError, ParsedEvent};
 use crate::logreader::{make_log_reader, NodeLogReader};
+use crate::node_logging::{assess_lines, StartupContext};
 use crate::node_version::resolve_node_version;
 use crate::peer_tracker::PeerTracker;
 use crate::sysstats;
@@ -108,6 +110,10 @@ impl Blockperf {
             warn!("features.peer_traceroute enabled but not implemented yet");
         }
 
+        let startup_ctx = Arc::new(RwLock::new(
+            check_node_logging_at_startup(settings.as_ref()).await,
+        ));
+
         let mut set = tokio::task::JoinSet::new();
 
         {
@@ -169,8 +175,9 @@ impl Blockperf {
 
         if features.nodestats || features.hoststats {
             let settings = settings.clone();
+            let startup_ctx = startup_ctx.clone();
             let cancel = cancel.clone();
-            set.spawn(async move { stats_loop(settings, cancel).await });
+            set.spawn(async move { stats_loop(settings, startup_ctx, cancel).await });
         }
 
         // No periodic peer-tracker chatter when peerevents are off.
@@ -674,7 +681,11 @@ async fn refresh_api_endpoints(
 }
 
 /// Periodic nodestats / hoststats (console for now; submit later).
-async fn stats_loop(settings: Arc<AppSettings>, cancel: CancellationToken) -> Result<()> {
+async fn stats_loop(
+    settings: Arc<AppSettings>,
+    startup_ctx: Arc<RwLock<Option<StartupContext>>>,
+    cancel: CancellationToken,
+) -> Result<()> {
     let secs = settings.stats_interval_secs.max(1);
     let mut tick = interval(Duration::from_secs(secs));
     loop {
@@ -682,7 +693,61 @@ async fn stats_loop(settings: Arc<AppSettings>, cancel: CancellationToken) -> Re
             _ = cancel.cancelled() => return Ok(()),
             _ = tick.tick() => {}
         }
-        sysstats::collect_and_log(&settings).await;
+        let ctx = startup_ctx.read().await.clone();
+        sysstats::collect_and_log(&settings, ctx.as_ref()).await;
+    }
+}
+
+/// Re-run shared logging readiness at collector start; warn when required
+/// node logging is missing; return startup identity when parseable.
+async fn check_node_logging_at_startup(settings: &AppSettings) -> Option<StartupContext> {
+    let mut findings: Vec<Finding> = Vec::new();
+    let opts = DoctorOptions {
+        window_secs: 600,
+        max_lines: 2_000,
+        follow_secs: None,
+        force_file: None,
+    };
+    match collect_source_lines(settings, &opts, opts.max_lines, &mut findings).await {
+        Ok((_label, access, detail, lines)) => {
+            if access == EvidenceKind::ConfigError {
+                warn!(
+                    detail = %detail,
+                    "node logging source inaccessible at startup; openblockperf may miss block/peer data"
+                );
+                for f in findings {
+                    warn!(topic = %f.topic, detail = %f.detail, next = ?f.next_action, "node logging");
+                }
+                return None;
+            }
+            if lines.is_empty() {
+                warn!(
+                    "no JSON node logs in startup window; confirm AMARU_LOG_JSON / TraceOptions and source config"
+                );
+                return None;
+            }
+            let readiness = assess_lines(settings, &lines);
+            for line in readiness.warn_lines() {
+                warn!(%line, "node logging readiness");
+            }
+            if readiness.has_config_error {
+                for s in readiness.suggestions(settings) {
+                    warn!(suggestion = %s, "node logging fix");
+                }
+            } else if let Some(v) = &readiness.startup.version {
+                info!(
+                    version = %v,
+                    network = ?readiness.startup.network,
+                    listen = ?readiness.startup.listen_addrs,
+                    "node startup context captured"
+                );
+            }
+            Some(readiness.startup)
+        }
+        Err(e) => {
+            warn!(error = %e, "failed to collect node logs for startup logging check");
+            None
+        }
     }
 }
 

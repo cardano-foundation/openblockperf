@@ -88,19 +88,18 @@ successful Rust install. Rebuild from an old PyPI pin only as a last resort.
 
 - `node_kind`: `amaru`
 - Default installer sets `sync_check_enabled: false` (no cardano-node EKG).
-- Amaru emits `amaru::blockperf` during catch-up and live. The collector submits
-  once running unless you enable a supported sync gate later.
+- Amaru emits openblockperf blocksample steps during catch-up and live. The
+  collector submits once running unless you enable a supported sync gate later.
 - Required logging (see `amaru-log-parsing.md`):
 
 ```bash
-# example
-AMARU_LOG=info,amaru::blockperf=debug
+AMARU_LOG_JSON=true
+AMARU_TRACE=error,amaru=info,amaru::openblockperf=debug
 ```
 
 Keep peer/session targets visible as in the Amaru briefing so handshake /
-`local_use` / die lines remain available. Tested scrape contract: Amaru #1683
-blockperf steps (`header.announced`, `block.requested`, `block.received`,
-`block.adopted`).
+`local_use` / die lines remain available. Scrape contract:
+`header.announced`, `block.requested`, `block.received`, `block.adopted`.
 
 ## Troubleshooting: service running but no data
 
@@ -110,7 +109,7 @@ blockperf steps (`header.announced`, `block.requested`, `block.received`,
    `logfile_host_filter` (file), readable by the service user after rotation.
 4. Confirm `api_key` and network in config (`chmod 640`, service user owned).
 5. Haskell: sync gate still closed? Check EKG replay progress.
-6. Amaru: is `amaru::blockperf=debug` enabled?
+6. Amaru: is `AMARU_LOG_JSON=true` and `amaru::openblockperf=debug` in `AMARU_TRACE`?
 7. Hit a mock/staging submit and compare payload shapes to fixtures under
    `testdata/`.
 

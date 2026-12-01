@@ -62,17 +62,16 @@ Amaru-relevant flags:
 - `--tracer-log-file /path/to.json` only if you are not using journald
 - `--api-key` / `--api-key-file` / `--api-key-mode` (same as Haskell)
 
-For JSON traces from the node itself, operators typically set
-`AMARU_WITH_JSON_TRACES=true` (or `--with-json-traces` / `--log-json`) so
-journald lines match what the Amaru parser expects.
-
-Blocksamples need blockperf at DEBUG (always DEBUG after Amaru #1683):
+For JSON traces from the node itself, operators must set:
 
 ```bash
-AMARU_LOG=info,amaru::blockperf=debug
+AMARU_LOG_JSON=true
+AMARU_TRACE=error,amaru=info,amaru::openblockperf=debug
 ```
 
-Without that filter, INFO-only journals miss every blocksample step.
+`AMARU_TRACE` must include at least `amaru::openblockperf=debug`. Without that
+filter, journals miss every blocksample step. `blockperf doctor` checks the
+startup `trace.filter` line for `AMARU_TRACE`.
 
 ## Coverage by Amaru install method
 
@@ -94,7 +93,7 @@ journalctl -fu openblockperf.service
 
 Startup should print `Node Kind: amaru`. Peer lines (`open` /
 `temperature` / `close`) appear when Amaru handshakes and dies. Blocksamples
-require `amaru::blockperf=debug` (Amaru #1683 four steps).
+require `amaru::openblockperf=debug` (four blocksample steps).
 
 ## Notes
 

@@ -1,6 +1,7 @@
 //! Amaru JSON log → ParsedEvent (blocksample) + AmaruPeerBridge peer sessions.
 //!
-//! Match key is `fields.message`. Blockperf steps are always DEBUG after Amaru #1683.
+//! Match key is `fields.message`. Openblockperf steps require
+//! `amaru::openblockperf=debug` in `AMARU_TRACE` (plus `AMARU_LOG_JSON=true`).
 //!
 //! TODO(amaru-peers): Peer session scrape (`AmaruPeerBridge` / `parse_amaru_peer_action`)
 //! is scaffolding only. Product peerevents for Amaru stay blocked until Amaru's
@@ -495,7 +496,7 @@ pub fn parse_amaru_block_events(
             Ok(Some(vec![ParsedEvent::DownloadedHeader(
                 DownloadedHeaderEvent {
                     at,
-                    ns: format!("amaru::blockperf.{msg}"),
+                    ns: format!("amaru::openblockperf.{msg}"),
                     host,
                     block_hash: header_hash,
                     block_number,
@@ -527,7 +528,7 @@ pub fn parse_amaru_block_events(
                 let (remote_addr, remote_port) = parse_peer_hostport(part)?;
                 out.push(ParsedEvent::SendFetchRequest(SendFetchRequestEvent {
                     at,
-                    ns: format!("amaru::blockperf.{msg}"),
+                    ns: format!("amaru::openblockperf.{msg}"),
                     host: host.clone(),
                     block_hash: header_hash.clone(),
                     endpoints: endpoints(local_addr, local_port, &remote_addr, remote_port),
@@ -552,7 +553,7 @@ pub fn parse_amaru_block_events(
             Ok(Some(vec![ParsedEvent::CompletedBlockFetch(
                 CompletedBlockFetchEvent {
                     at,
-                    ns: format!("amaru::blockperf.{msg}"),
+                    ns: format!("amaru::openblockperf.{msg}"),
                     host,
                     block_hash: header_hash,
                     block_size: size,
@@ -570,7 +571,7 @@ pub fn parse_amaru_block_events(
             let switched = fork_hashes.contains(&header_hash);
             Ok(Some(vec![ParsedEvent::ChainAdopt(ChainAdoptEvent {
                 at,
-                ns: format!("amaru::blockperf.{msg}"),
+                ns: format!("amaru::openblockperf.{msg}"),
                 host,
                 block_hash: header_hash,
                 switched_fork: switched,
@@ -1260,7 +1261,7 @@ mod tests {
                 "header_hash": "deadbeefcafe",
                 "slot": 1
             },
-            "target": "amaru::blockperf"
+            "target": "amaru::openblockperf"
         });
         let events = parse_amaru_events(&adopt, "0.0.0.0", 3000, &mut forks)
             .unwrap()

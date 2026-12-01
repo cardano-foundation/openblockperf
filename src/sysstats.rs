@@ -4,6 +4,7 @@
 //! [`crate::node_version`]. Console logging only until edge submit lands.
 
 use crate::config::AppSettings;
+use crate::node_logging::StartupContext;
 use crate::node_version::resolve_node_version;
 use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
@@ -32,6 +33,11 @@ pub struct NodeStatsSnapshot {
     pub threads: Option<u32>,
     /// Seconds since process start (from `/proc/<pid>/stat` starttime), optional.
     pub uptime_seconds: Option<u64>,
+    /// From node startup logs when available.
+    pub listen_addrs: Vec<String>,
+    pub n2n_versions: Vec<i64>,
+    pub startup_network: Option<String>,
+    pub git_commit: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -50,6 +56,8 @@ pub struct HostStatsSnapshot {
     pub disk_path: String,
     pub disk_total_bytes: Option<u64>,
     pub disk_available_bytes: Option<u64>,
+    /// Tracer / Amaru host label from startup logs when available.
+    pub startup_host: Option<String>,
 }
 
 pub fn primary_node_unit(settings: &AppSettings) -> String {
@@ -181,6 +189,7 @@ pub fn collect_host_stats(settings: &AppSettings, disk_path: &Path) -> Result<Ho
         disk_path: disk_path.display().to_string(),
         disk_total_bytes: disk_total,
         disk_available_bytes: disk_avail,
+        startup_host: None,
     })
 }
 
@@ -219,7 +228,47 @@ pub async fn collect_node_stats(settings: &AppSettings) -> Result<NodeStatsSnaps
         vsz_bytes: vsz,
         threads,
         uptime_seconds: uptime,
+        listen_addrs: Vec::new(),
+        n2n_versions: Vec::new(),
+        startup_network: None,
+        git_commit: None,
     })
+}
+
+/// Overlay identity fields captured from node startup logs.
+pub fn apply_startup_context_node(snap: &mut NodeStatsSnapshot, ctx: &StartupContext) {
+    if let Some(v) = &ctx.version {
+        if !v.is_empty() && (snap.node_version == "unknown" || snap.node_version.is_empty()) {
+            snap.node_version = v.clone();
+        } else if !v.is_empty() {
+            // Prefer startup log version when present (fresher sign of life).
+            snap.node_version = v.clone();
+        }
+    }
+    if !ctx.listen_addrs.is_empty() {
+        snap.listen_addrs = ctx.listen_addrs.clone();
+    }
+    if !ctx.n2n_versions.is_empty() {
+        snap.n2n_versions = ctx.n2n_versions.clone();
+    }
+    if let Some(n) = &ctx.network {
+        snap.startup_network = Some(n.clone());
+    }
+    if let Some(g) = &ctx.git_commit {
+        snap.git_commit = Some(g.clone());
+    }
+}
+
+pub fn apply_startup_context_host(snap: &mut HostStatsSnapshot, ctx: &StartupContext) {
+    if let Some(a) = &ctx.arch {
+        snap.arch = a.clone();
+    }
+    if let Some(o) = &ctx.os {
+        snap.os = o.clone();
+    }
+    if let Some(h) = &ctx.host {
+        snap.startup_host = Some(h.clone());
+    }
 }
 
 fn read_proc_uptime_seconds(pid: u32) -> Result<Option<u64>> {
@@ -271,6 +320,10 @@ pub fn log_node_stats(s: &NodeStatsSnapshot) {
         rss_bytes = ?s.rss_bytes,
         threads = ?s.threads,
         uptime_s = ?s.uptime_seconds,
+        listen_addrs = ?s.listen_addrs,
+        n2n_versions = ?s.n2n_versions,
+        startup_network = ?s.startup_network,
+        git_commit = ?s.git_commit,
         "nodestats"
     );
 }
@@ -289,14 +342,20 @@ pub fn log_host_stats(s: &HostStatsSnapshot) {
         disk_path = %s.disk_path,
         disk_total_gib = ?disk_total_gib,
         disk_available_gib = ?disk_avail_gib,
+        startup_host = ?s.startup_host,
         "hoststats"
     );
 }
 
-pub async fn collect_and_log(settings: &AppSettings) {
+pub async fn collect_and_log(settings: &AppSettings, startup: Option<&StartupContext>) {
     if settings.features.nodestats {
         match collect_node_stats(settings).await {
-            Ok(snap) => log_node_stats(&snap),
+            Ok(mut snap) => {
+                if let Some(ctx) = startup {
+                    apply_startup_context_node(&mut snap, ctx);
+                }
+                log_node_stats(&snap);
+            }
             Err(e) => warn!(error = %e, "nodestats collect failed"),
         }
     }
@@ -307,7 +366,12 @@ pub async fn collect_and_log(settings: &AppSettings) {
             settings.stats_disk_path.as_str()
         });
         match collect_host_stats(settings, &disk) {
-            Ok(snap) => log_host_stats(&snap),
+            Ok(mut snap) => {
+                if let Some(ctx) = startup {
+                    apply_startup_context_host(&mut snap, ctx);
+                }
+                log_host_stats(&snap);
+            }
             Err(e) => warn!(error = %e, "hoststats collect failed"),
         }
     }
@@ -326,6 +390,10 @@ pub struct NodeStatsSubmitBody {
     pub vsz_bytes: Option<u64>,
     pub threads: Option<u32>,
     pub uptime_seconds: Option<u64>,
+    pub listen_addrs: Vec<String>,
+    pub n2n_versions: Vec<i64>,
+    pub startup_network: Option<String>,
+    pub git_commit: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -344,6 +412,7 @@ pub struct HostStatsSubmitBody {
     pub disk_path: String,
     pub disk_total_bytes: Option<u64>,
     pub disk_available_bytes: Option<u64>,
+    pub startup_host: Option<String>,
 }
 
 impl From<&NodeStatsSnapshot> for NodeStatsSubmitBody {
@@ -359,6 +428,10 @@ impl From<&NodeStatsSnapshot> for NodeStatsSubmitBody {
             vsz_bytes: s.vsz_bytes,
             threads: s.threads,
             uptime_seconds: s.uptime_seconds,
+            listen_addrs: s.listen_addrs.clone(),
+            n2n_versions: s.n2n_versions.clone(),
+            startup_network: s.startup_network.clone(),
+            git_commit: s.git_commit.clone(),
         }
     }
 }
@@ -380,6 +453,7 @@ impl From<&HostStatsSnapshot> for HostStatsSubmitBody {
             disk_path: s.disk_path.clone(),
             disk_total_bytes: s.disk_total_bytes,
             disk_available_bytes: s.disk_available_bytes,
+            startup_host: s.startup_host.clone(),
         }
     }
 }
@@ -410,5 +484,53 @@ mod tests {
         assert!(total > 0);
         assert!(avail > 0);
         assert!(avail <= total);
+    }
+
+    #[test]
+    fn startup_context_merges_into_snapshots() {
+        let mut settings = AppSettings::default();
+        settings.node_name = "t".into();
+        settings.node_kind = "amaru".into();
+        let disk = Path::new("/");
+        let mut host = collect_host_stats(&settings, disk).unwrap();
+        let mut node = NodeStatsSnapshot {
+            at: Utc::now(),
+            node_name: "t".into(),
+            network: "mainnet".into(),
+            node_kind: "amaru".into(),
+            node_systemd_unit: "amaru.service".into(),
+            node_version: "unknown".into(),
+            pid: None,
+            rss_bytes: None,
+            vsz_bytes: None,
+            threads: None,
+            uptime_seconds: None,
+            listen_addrs: vec![],
+            n2n_versions: vec![],
+            startup_network: None,
+            git_commit: None,
+        };
+        let ctx = StartupContext {
+            node_kind: "amaru".into(),
+            version: Some("10.11.0".into()),
+            network: Some("preview".into()),
+            listen_addrs: vec!["0.0.0.0:3000".into()],
+            n2n_versions: vec![14, 15],
+            arch: Some("x86_64".into()),
+            os: Some("linux".into()),
+            git_commit: Some("abc".into()),
+            git_dirty: Some(false),
+            host: Some("relay".into()),
+            amaru_trace_filter: None,
+            amaru_trace_ok: true,
+            haskell_startup_seen: false,
+        };
+        apply_startup_context_node(&mut node, &ctx);
+        apply_startup_context_host(&mut host, &ctx);
+        assert_eq!(node.node_version, "10.11.0");
+        assert_eq!(node.listen_addrs, vec!["0.0.0.0:3000".to_string()]);
+        assert_eq!(node.startup_network.as_deref(), Some("preview"));
+        assert_eq!(host.arch, "x86_64");
+        assert_eq!(host.startup_host.as_deref(), Some("relay"));
     }
 }
