@@ -100,7 +100,12 @@ obp_install_binary_file() {
     local src="$1"
     [[ -f "${src}" ]] || die "Binary not found: ${src}"
     mkdir -p "${BIN_DIR}"
-    install -o root -g root -m 755 "${src}" "${BIN_PATH}"
+    if [[ "$(id -u)" -eq 0 ]]; then
+        install -o root -g root -m 755 "${src}" "${BIN_PATH}"
+    else
+        # Non-root smoke / local staging: keep caller ownership.
+        install -m 755 "${src}" "${BIN_PATH}"
+    fi
     ok "Installed binary: ${BIN_PATH}"
 }
 
@@ -156,7 +161,9 @@ obp_write_wrapper() {
 export OPENBLOCKPERF_CONFIG="\${OPENBLOCKPERF_CONFIG:-${CONFIG_FILE}}"
 exec "${BIN_PATH}" "\$@"
 EOF
-    chown root:root "${WRAPPER_COMMAND}"
+    if [[ "$(id -u)" -eq 0 ]]; then
+        chown root:root "${WRAPPER_COMMAND}"
+    fi
     chmod 755 "${WRAPPER_COMMAND}"
 }
 
@@ -197,7 +204,10 @@ obp_delegate_update() {
 }
 
 obp_delegate_init() {
-    local args=(init --install-dir "${INSTALL_DIR}" --yes)
+    local args=(init --install-dir "${INSTALL_DIR}")
+    if [[ "${ASSUME_YES:-false}" == "true" || "${YES:-false}" == "true" ]]; then
+        args+=(--yes)
+    fi
     if [[ "${DRY_RUN:-false}" == "true" ]]; then
         args+=(--dry-run)
     fi
@@ -219,6 +229,9 @@ obp_delegate_init() {
     fi
     if [[ -n "${CLI_NODE_SYSTEMD_UNIT:-${NODE_SYSTEMD_UNIT:-}}" ]]; then
         args+=(--node-systemd-unit "${CLI_NODE_SYSTEMD_UNIT:-${NODE_SYSTEMD_UNIT}}")
+    fi
+    if [[ -n "${NODE_NAME:-}" ]]; then
+        args+=(--node-name "${NODE_NAME}")
     fi
     if [[ -n "${SERVICE_USER:-}" ]]; then
         args+=(--service-user "${SERVICE_USER}")

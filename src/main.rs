@@ -90,6 +90,8 @@ enum Commands {
         service_user: Option<String>,
         #[arg(long)]
         service_group: Option<String>,
+        #[arg(long, env = "OPENBLOCKPERF_NODE_NAME")]
+        node_name: Option<String>,
         #[arg(long, env = "OPENBLOCKPERF_NODE_UNIT_NAME")]
         node_unit_name: Option<String>,
         #[arg(long, env = "OPENBLOCKPERF_TRACER_LOG_FILE")]
@@ -287,6 +289,7 @@ async fn main() -> Result<()> {
             service_user,
             service_group,
             local_build,
+            node_name,
             node_unit_name,
             tracer_log_file,
             node_kind,
@@ -300,6 +303,7 @@ async fn main() -> Result<()> {
                 dry_run,
                 skip_doctor,
                 apply_node_logging,
+                node_name,
                 node_unit_name,
                 tracer_log_file,
                 node_kind,

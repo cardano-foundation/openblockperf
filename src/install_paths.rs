@@ -60,16 +60,27 @@ impl InstallLayout {
         let install_dir = install_dir.into();
         let bin_dir = install_dir.join("bin");
         let bin_path = bin_dir.join("blockperf");
-        let service_file = PathBuf::from(format!("/etc/systemd/system/{DEFAULT_SERVICE_NAME}"));
+        // Tests / alternative layouts can redirect the unit path.
+        let service_file = std::env::var_os("OPENBLOCKPERF_SERVICE_FILE")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(format!("/etc/systemd/system/{DEFAULT_SERVICE_NAME}")));
+        let prev_service_file = {
+            let mut p = service_file.clone().into_os_string();
+            p.push(".prev");
+            PathBuf::from(p)
+        };
+        let wrapper_path = std::env::var_os("OPENBLOCKPERF_WRAPPER")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_WRAPPER));
         Self {
             prev_bin_path: bin_dir.join("blockperf.prev"),
             provenance_path: install_dir.join(PROVENANCE_FILE),
             lock_path: install_dir.join(UPDATE_LOCK_FILE),
             config_file: install_dir.join("config.json"),
-            prev_service_file: PathBuf::from(format!(
-                "/etc/systemd/system/{DEFAULT_SERVICE_NAME}.prev"
-            )),
-            wrapper_path: PathBuf::from(DEFAULT_WRAPPER),
+            prev_service_file,
+            wrapper_path,
             service_file,
             bin_path,
             bin_dir,

@@ -1,4 +1,4 @@
-//! `blockperf init` — interactive / unattended setup on top of doctor.
+//! `blockperf init` — interactive wizard / unattended setup on top of doctor.
 
 use crate::config::{AppSettings, Network};
 use crate::doctor::{run_doctor, DoctorOptions, EvidenceKind};
@@ -18,6 +18,7 @@ pub struct InitOptions {
     pub dry_run: bool,
     pub node_kind: Option<String>,
     pub network: Option<String>,
+    pub node_name: Option<String>,
     pub node_systemd_unit: Option<String>,
     pub node_unit_name: Option<String>,
     pub logfile_host_filter: Option<String>,
@@ -39,6 +40,7 @@ impl Default for InitOptions {
             dry_run: false,
             node_kind: None,
             network: None,
+            node_name: None,
             node_systemd_unit: None,
             node_unit_name: None,
             logfile_host_filter: None,
@@ -59,28 +61,34 @@ pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()
     let existing = layout.exists();
 
     if existing {
-        println!("existing install detected at {}", layout.install_dir.display());
+        println!(
+            "existing install detected at {}",
+            layout.install_dir.display()
+        );
         if layout.config_file.is_file() {
             crate::config::apply_config_file(&mut settings, &layout.config_file)?;
-            println!("reusing configuration and identity from {}", layout.config_file.display());
+            println!(
+                "reusing configuration and identity from {}",
+                layout.config_file.display()
+            );
         }
     }
 
     apply_init_overrides(&mut settings, &opts)?;
 
-    if settings.node_systemd_unit.is_empty() {
-        if let Some(guess) = guess_node_unit(settings.node_kind.as_str()) {
-            settings.node_systemd_unit = guess;
-            println!("suggested node_systemd_unit={}", settings.node_systemd_unit);
-        }
+    if opts.yes {
+        apply_unattended_defaults(&mut settings)?;
+    } else {
+        run_interactive_wizard(&mut settings, &opts)?;
     }
-    if settings.tracer_log_file.is_none() && settings.node_unit_name.is_empty() {
-        settings.node_unit_name = default_journal_unit(settings.node_kind.as_str()).into();
-        println!("suggested node_unit_name={}", settings.node_unit_name);
-    }
+
+    apply_kind_defaults(&mut settings);
+    settings.validate()?;
 
     let mut logging_readiness = None;
     if !opts.skip_doctor {
+        println!();
+        println!("running doctor against the planned log source...");
         let report = run_doctor(&settings, DoctorOptions::default()).await?;
         report.print_human();
         let logging_cfg_err = report
@@ -88,14 +96,17 @@ pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()
             .as_ref()
             .is_some_and(|r| r.has_config_error);
         if (report.source_access == EvidenceKind::ConfigError || logging_cfg_err) && !opts.yes {
-            bail!("doctor reported a configuration error; fix source access / node logging or re-run with --yes to apply anyway");
+            bail!(
+                "doctor reported a configuration error; fix source access / node logging \
+                 or re-run with --yes to apply anyway"
+            );
         }
         logging_readiness = report.logging_readiness;
     }
 
     let unit_body = render_service_unit(&layout, &opts, &settings)?;
-    let config_body = render_config_json(&settings)?;
 
+    println!();
     println!("effective configuration (secrets redacted):");
     println!(
         "{}",
@@ -106,7 +117,8 @@ pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()
 
     if opts.apply_node_logging {
         println!(
-            "node logging changes: operator approved apply (AMARU_LOG_JSON / AMARU_TRACE / TraceOptions). \
+            "node logging changes: operator approved apply \
+             (AMARU_LOG_JSON / AMARU_TRACE / TraceOptions). \
              init does not rewrite node unit files automatically; print suggestions only."
         );
     } else {
@@ -140,12 +152,23 @@ pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()
         settings.api_key = Some(key.clone());
     }
 
+    let config_body = render_config_json(&settings)?;
     write_config_atomic(&layout.config_file, &config_body, &opts)?;
 
     if layout.service_file.is_file() {
         let _ = fs::copy(&layout.service_file, &layout.prev_service_file);
     }
-    write_text_atomic(&layout.service_file, &unit_body)?;
+    write_text_atomic(&layout.service_file, &unit_body).with_context(|| {
+        format!(
+            "write systemd unit {}; run init as root or set OPENBLOCKPERF_SERVICE_FILE",
+            layout.service_file.display()
+        )
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&layout.service_file, fs::Permissions::from_mode(0o644));
+    }
 
     // Ensure wrapper points at managed binary.
     let wrapper = format!(
@@ -171,20 +194,28 @@ pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()
         recorded_at: Some(chrono::Utc::now().to_rfc3339()),
     })?;
 
-    let _ = Command::new("systemctl").args(["daemon-reload"]).status();
-    let was_enabled = Command::new("systemctl")
-        .args(["is-enabled", "--quiet", "openblockperf"])
+    let reload_ok = Command::new("systemctl")
+        .args(["daemon-reload"])
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
-    let _ = Command::new("systemctl")
+    let enable_ok = Command::new("systemctl")
         .args(["enable", "openblockperf.service"])
-        .status();
-    let _ = Command::new("systemctl")
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    let restart_ok = Command::new("systemctl")
         .args(["restart", "openblockperf.service"])
-        .status();
-    if was_enabled {
-        println!("service enable/running intent preserved (restarted)");
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if reload_ok && enable_ok && restart_ok {
+        println!("systemd: enabled and restarted openblockperf.service");
+    } else {
+        println!(
+            "systemd: could not enable/restart as this user; run as root:\n  \
+             systemctl daemon-reload && systemctl enable --now openblockperf.service"
+        );
     }
 
     println!(
@@ -192,9 +223,17 @@ pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()
         layout.config_file.display(),
         layout.bin_path.display()
     );
-    println!(
-        "registration: use `blockperf register-ip` or `blockperf register-calidus` if you still need an API key"
-    );
+    if settings.api_key.is_none() {
+        println!(
+            "no api_key yet: run `blockperf register-ip` or `blockperf register-calidus` \
+             after reviewing doctor output"
+        );
+    } else {
+        println!(
+            "registration: use `blockperf register-ip` or `blockperf register-calidus` \
+             if you need to renew identity"
+        );
+    }
     Ok(())
 }
 
@@ -206,8 +245,13 @@ fn apply_init_overrides(settings: &mut AppSettings, opts: &InitOptions) -> Resul
         settings.network = Network::parse(n)
             .ok_or_else(|| anyhow::anyhow!("invalid network {n}"))?;
     }
+    if let Some(n) = &opts.node_name {
+        if !n.trim().is_empty() {
+            settings.node_name = n.trim().to_string();
+        }
+    }
     if let Some(u) = &opts.node_systemd_unit {
-        settings.node_systemd_unit = u.clone();
+        settings.node_systemd_unit = normalize_unit_name(u);
     }
     if let Some(u) = &opts.node_unit_name {
         settings.node_unit_name = u.clone();
@@ -218,6 +262,10 @@ fn apply_init_overrides(settings: &mut AppSettings, opts: &InitOptions) -> Resul
     if let Some(p) = &opts.tracer_log_file {
         settings.tracer_log_file = Some(p.clone());
     }
+    Ok(())
+}
+
+fn apply_kind_defaults(settings: &mut AppSettings) {
     if settings.node_kind == "amaru" {
         // Product default until Amaru network stack emits peerevents.
         settings.features.peerevents = false;
@@ -226,8 +274,217 @@ fn apply_init_overrides(settings: &mut AppSettings, opts: &InitOptions) -> Resul
             settings.ekg_url = "http://127.0.0.1:8889/metrics".into();
         }
     }
-    settings.validate()?;
+}
+
+fn apply_unattended_defaults(settings: &mut AppSettings) -> Result<()> {
+    resolve_node_kind(settings)?;
+    if settings.node_systemd_unit.is_empty() {
+        if let Some(guess) = pick_default_node_unit(settings.node_kind.as_str()) {
+            settings.node_systemd_unit = guess;
+            println!(
+                "unattended: node_systemd_unit={}",
+                settings.node_systemd_unit
+            );
+        }
+    }
+    if settings.tracer_log_file.is_none() && settings.node_unit_name.is_empty() {
+        settings.node_unit_name = default_journal_unit(settings.node_kind.as_str()).into();
+        println!("unattended: node_unit_name={}", settings.node_unit_name);
+    }
+    if settings.node_systemd_unit.is_empty() {
+        bail!(
+            "unattended init needs --node-systemd-unit (or a discoverable node unit). \
+             Re-run interactively without --yes, or pass the unit explicitly."
+        );
+    }
     Ok(())
+}
+
+fn run_interactive_wizard(settings: &mut AppSettings, opts: &InitOptions) -> Result<()> {
+    println!();
+    println!("OpenBlockPerf init wizard");
+    println!("-------------------------");
+    println!("Bootstrap already placed the binary; this wizard prepares config and systemd.");
+    println!();
+
+    // 1) Node kind (skip prompt when CLI already set it)
+    if opts.node_kind.is_none() {
+        let detected = detect_node_kind_from_units();
+        let default = if !matches!(settings.node_kind.as_str(), "auto" | "") {
+            settings.node_kind.clone()
+        } else {
+            detected.unwrap_or_else(|| "haskell".into())
+        };
+        let raw = prompt_line(
+            "Node kind (haskell = cardano-node, amaru = Amaru)",
+            &default,
+        )?;
+        settings.node_kind = match raw.trim().to_ascii_lowercase().as_str() {
+            "amaru" | "a" => "amaru".into(),
+            "haskell" | "h" | "cardano" | "cardano-node" => "haskell".into(),
+            other if other == default => default,
+            other => bail!("unknown node kind {other:?}; use haskell or amaru"),
+        };
+    }
+    println!("node_kind={}", settings.node_kind);
+
+    // 2) Node systemd unit (establishment dependency for PartOf/After)
+    if opts.node_systemd_unit.is_none() {
+        let candidates = discover_node_units(settings.node_kind.as_str());
+        let default = if !settings.node_systemd_unit.is_empty() {
+            settings.node_systemd_unit.clone()
+        } else {
+            pick_default_node_unit(settings.node_kind.as_str()).unwrap_or_else(|| {
+                guess_node_unit(settings.node_kind.as_str()).unwrap_or_default()
+            })
+        };
+        if !candidates.is_empty() {
+            println!("discovered node systemd units:");
+            for (i, u) in candidates.iter().enumerate() {
+                let marker = if u == &default { " (default)" } else { "" };
+                println!("  {}. {}{}", i + 1, u, marker);
+            }
+        } else {
+            println!(
+                "no matching systemd units auto-discovered for {}",
+                settings.node_kind
+            );
+        }
+        let chosen = prompt_line(
+            "Cardano/Amaru node systemd unit (After=/PartOf= dependency)",
+            &default,
+        )?;
+        settings.node_systemd_unit = normalize_unit_name(&chosen);
+    }
+    if settings.node_systemd_unit.is_empty() {
+        bail!("node_systemd_unit is required so openblockperf restarts with the node");
+    }
+    if !unit_exists(&settings.node_systemd_unit) {
+        println!(
+            "warning: unit {} not found under systemd unit files; continuing anyway",
+            settings.node_systemd_unit
+        );
+    }
+    println!("node_systemd_unit={}", settings.node_systemd_unit);
+
+    // 3) Log source
+    let use_file = if opts.tracer_log_file.is_some() {
+        true
+    } else if opts.node_unit_name.is_some() && settings.tracer_log_file.is_none() {
+        false
+    } else {
+        let default = if settings.tracer_log_file.is_some() {
+            "file"
+        } else {
+            "journal"
+        };
+        let raw = prompt_line(
+            "Log source (journal = systemd journald, file = JSON logfile)",
+            default,
+        )?;
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "file" | "f" | "logfile" | "log"
+        )
+    };
+
+    if use_file {
+        if opts.tracer_log_file.is_none() {
+            let current = settings
+                .tracer_log_file
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            let path = prompt_line("Absolute path to tracer/node JSON logfile", &current)?;
+            if path.trim().is_empty() {
+                bail!("logfile mode requires an absolute tracer_log_file path");
+            }
+            let p = PathBuf::from(path.trim());
+            if !p.is_absolute() {
+                bail!("tracer_log_file must be absolute: {}", p.display());
+            }
+            settings.tracer_log_file = Some(p);
+        }
+        if opts.logfile_host_filter.is_none() {
+            let filter = prompt_line(
+                "Logfile host filter (JSON host field; empty = accept all lines)",
+                &settings.logfile_host_filter,
+            )?;
+            settings.logfile_host_filter = filter;
+        }
+        if opts.node_unit_name.is_none() {
+            settings.node_unit_name.clear();
+        }
+    } else {
+        settings.tracer_log_file = None;
+        if opts.node_unit_name.is_none() {
+            let default_journal = if !settings.node_unit_name.is_empty() {
+                settings.node_unit_name.clone()
+            } else {
+                default_journal_unit(settings.node_kind.as_str()).into()
+            };
+            let journal = prompt_line(
+                "Journald unit to read (config node_unit_name)",
+                &default_journal,
+            )?;
+            settings.node_unit_name = journal.trim().to_string();
+        }
+        if settings.node_unit_name.is_empty() {
+            bail!("journal mode requires node_unit_name");
+        }
+    }
+
+    // 4) Network
+    if opts.network.is_none() {
+        let current = settings.network.as_str();
+        let raw = prompt_line("Cardano network (mainnet|preprod|preview)", current)?;
+        settings.network = Network::parse(raw.trim())
+            .ok_or_else(|| anyhow::anyhow!("invalid network {raw}"))?;
+    }
+
+    // 5) Node name (operator label)
+    if opts.node_name.is_none() {
+        let raw = prompt_line("Operator node name label", &settings.node_name)?;
+        if !raw.trim().is_empty() {
+            settings.node_name = raw.trim().to_string();
+        }
+    }
+
+    println!();
+    println!("wizard values locked in; doctor runs next.");
+    Ok(())
+}
+
+fn resolve_node_kind(settings: &mut AppSettings) -> Result<()> {
+    if !matches!(settings.node_kind.as_str(), "auto" | "") {
+        return Ok(());
+    }
+    if let Some(k) = detect_node_kind_from_units() {
+        settings.node_kind = k;
+        println!("unattended: detected node_kind={}", settings.node_kind);
+        return Ok(());
+    }
+    settings.node_kind = "haskell".into();
+    println!("unattended: defaulting node_kind=haskell");
+    Ok(())
+}
+
+fn detect_node_kind_from_units() -> Option<String> {
+    let amaru = discover_node_units("amaru");
+    let haskell = discover_node_units("haskell");
+    match (!amaru.is_empty(), !haskell.is_empty()) {
+        (true, false) => Some("amaru".into()),
+        (false, true) => Some("haskell".into()),
+        _ => None,
+    }
+}
+
+fn pick_default_node_unit(kind: &str) -> Option<String> {
+    let found = discover_node_units(kind);
+    if let Some(first) = found.first() {
+        return Some(first.clone());
+    }
+    guess_node_unit(kind)
 }
 
 fn guess_node_unit(kind: &str) -> Option<String> {
@@ -243,6 +500,79 @@ fn default_journal_unit(kind: &str) -> &'static str {
         "amaru" => "amaru.service",
         _ => "cardano-tracer.service",
     }
+}
+
+fn normalize_unit_name(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    if t.contains('.') {
+        t.to_string()
+    } else {
+        format!("{t}.service")
+    }
+}
+
+fn unit_exists(unit: &str) -> bool {
+    let output = Command::new("systemctl")
+        .args(["cat", unit])
+        .output();
+    matches!(output, Ok(o) if o.status.success())
+}
+
+/// List candidate node units for the given kind by scanning systemd unit files.
+pub fn discover_node_units(kind: &str) -> Vec<String> {
+    let Ok(output) = Command::new("systemctl")
+        .args([
+            "list-unit-files",
+            "--type=service",
+            "--no-legend",
+            "--no-pager",
+        ])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut seen = Vec::new();
+    for line in text.lines() {
+        let name = line.split_whitespace().next().unwrap_or("");
+        if name.is_empty() || !name.ends_with(".service") {
+            continue;
+        }
+        if name.starts_with("openblockperf") {
+            continue;
+        }
+        // Skip CNTools helper units like cnode-*_*.service noise when possible.
+        if name.starts_with("cnode-") && name != "cnode.service" {
+            continue;
+        }
+        let lower = name.to_ascii_lowercase();
+        let keep = match kind {
+            "amaru" => lower.contains("amaru"),
+            "haskell" => {
+                (lower.contains("cardano") || lower.contains("cnode")) && !lower.contains("amaru")
+            }
+            _ => lower.contains("amaru") || lower.contains("cardano") || lower.contains("cnode"),
+        };
+        if keep && !seen.iter().any(|u: &String| u == name) {
+            seen.push(name.to_string());
+        }
+    }
+    // Prefer well-known names first.
+    seen.sort_by_key(|u| {
+        let rank = match u.as_str() {
+            "cardano-node.service" | "amaru.service" | "cnode.service" => 0,
+            _ if u.contains("cardano-node") || u.contains("amaru") => 1,
+            _ => 2,
+        };
+        (rank, u.clone())
+    });
+    seen
 }
 
 fn print_logging_suggestions(
@@ -327,27 +657,41 @@ fn render_config_json(settings: &AppSettings) -> Result<String> {
 fn render_service_unit(
     layout: &InstallLayout,
     opts: &InitOptions,
-    _settings: &AppSettings,
+    settings: &AppSettings,
 ) -> Result<String> {
+    let node = settings.node_systemd_unit.trim();
+    let after_partof = if node.is_empty() {
+        String::new()
+    } else {
+        format!("After={node}\nPartOf={node}\n")
+    };
     Ok(format!(
         "[Unit]\n\
          Description=OpenBlockPerf collector\n\
+         Documentation=https://github.com/cardano-foundation/openblockperf\n\
          After=network-online.target\n\
          Wants=network-online.target\n\
+         {after_partof}\
          \n\
          [Service]\n\
          Type=simple\n\
          User={user}\n\
          Group={group}\n\
+         WorkingDirectory={install}\n\
          Environment=OPENBLOCKPERF_CONFIG={config}\n\
          ExecStart={bin} --config {config} run\n\
          Restart=on-failure\n\
          RestartSec=5\n\
+         TimeoutStopSec=30\n\
+         StandardOutput=journal\n\
+         StandardError=journal\n\
+         SyslogIdentifier=openblockperf\n\
          \n\
          [Install]\n\
          WantedBy=multi-user.target\n",
         user = opts.service_user,
         group = opts.service_group,
+        install = layout.install_dir.display(),
         config = layout.config_file.display(),
         bin = layout.bin_path.display(),
     ))
@@ -384,6 +728,23 @@ fn write_text_atomic(path: &Path, body: &str) -> Result<()> {
     Ok(())
 }
 
+fn prompt_line(prompt: &str, default: &str) -> Result<String> {
+    if default.is_empty() {
+        print!("{prompt}: ");
+    } else {
+        print!("{prompt} [{default}]: ");
+    }
+    let _ = io::stdout().flush();
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        Ok(default.to_string())
+    } else {
+        Ok(trimmed.to_string())
+    }
+}
+
 fn confirm(prompt: &str) -> Result<bool> {
     print!("{prompt} [y/N] ");
     let _ = io::stdout().flush();
@@ -405,6 +766,7 @@ mod tests {
         let install = dir.path().join("opt");
         let mut settings = AppSettings::default();
         settings.node_kind = "haskell".into();
+        settings.node_systemd_unit = "cardano-node.service".into();
         settings.tracer_log_file = Some(dir.path().join("empty.json"));
         fs::write(settings.tracer_log_file.as_ref().unwrap(), b"").unwrap();
         let opts = InitOptions {
@@ -412,6 +774,7 @@ mod tests {
             yes: true,
             dry_run: true,
             skip_doctor: false,
+            node_systemd_unit: Some("cardano-node.service".into()),
             ..Default::default()
         };
         run_init(settings, opts).await.unwrap();
@@ -422,10 +785,6 @@ mod tests {
     async fn init_apply_writes_config_and_provenance() {
         let dir = tempfile::tempdir().unwrap();
         let install = dir.path().join("opt");
-        // Point service_file into the temp tree by using a custom layout via install_dir only;
-        // service write to /etc will fail on Windows — skip unit write by dry paths:
-        // We only assert config under install_dir; service_file may fail — catch by writing
-        // unit into install_dir when /etc is not writable.
         let mut settings = AppSettings::default();
         settings.node_kind = "amaru".into();
         settings.sync_check_enabled = false;
@@ -434,7 +793,6 @@ mod tests {
         fs::write(&log, b"").unwrap();
         settings.tracer_log_file = Some(log);
 
-        // Use dry_run=false but service path may be unwritable; call render pieces instead.
         let layout = InstallLayout::from_install_dir(&install);
         fs::create_dir_all(&layout.install_dir).unwrap();
         let body = render_config_json(&settings).unwrap();
@@ -459,5 +817,34 @@ mod tests {
         let loaded = fs::read_to_string(&layout.config_file).unwrap();
         assert!(loaded.contains("keep-me"));
         assert!(layout.provenance_path.is_file());
+    }
+
+    #[test]
+    fn service_unit_includes_after_and_partof() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = InstallLayout::from_install_dir(dir.path());
+        let mut settings = AppSettings::default();
+        settings.node_systemd_unit = "cardano-node.service".into();
+        let body = render_service_unit(&layout, &InitOptions::default(), &settings).unwrap();
+        assert!(body.contains("After=cardano-node.service"));
+        assert!(body.contains("PartOf=cardano-node.service"));
+        assert!(body.contains("After=network-online.target"));
+        assert!(body.contains(&format!("WorkingDirectory={}", layout.install_dir.display())));
+    }
+
+    #[test]
+    fn service_unit_omits_partof_when_node_unit_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = InstallLayout::from_install_dir(dir.path());
+        let settings = AppSettings::default();
+        assert!(settings.node_systemd_unit.is_empty());
+        let body = render_service_unit(&layout, &InitOptions::default(), &settings).unwrap();
+        assert!(!body.contains("PartOf="));
+    }
+
+    #[test]
+    fn normalize_unit_appends_service_suffix() {
+        assert_eq!(normalize_unit_name("cnode"), "cnode.service");
+        assert_eq!(normalize_unit_name("cnode.service"), "cnode.service");
     }
 }

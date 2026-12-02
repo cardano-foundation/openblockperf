@@ -1,25 +1,25 @@
 # CLI setup: doctor, init, update
 
-Phase 4 moves setup and diagnostics into the Rust `blockperf` binary.
-The shell installers stay as public entry points: they obtain and verify a
-binary (or accept `LOCAL_BINARY` / `--binary`), then delegate.
+Setup and diagnostics live in the Rust `blockperf` binary. The shell
+installer is only the first-touch bootstrap: obtain and verify a binary
+(or accept `LOCAL_BINARY` / `--from-source`), then hand off to `init`.
 
-## Decisions (2026-11-29)
+## Decisions
 
 1. Executable name stays `blockperf`; service stays `openblockperf.service`.
 2. `blockperf doctor` is read-only and local: no registration, no telemetry.
-3. `blockperf init` reuses doctor diagnostics and existing `register-*` commands.
+3. `blockperf init` is the config/systemd wizard (interactive by default).
 4. `blockperf update` is the shared upgrade path (interactive, `--yes`, shell `--update`).
 5. Node TraceOptions / `AMARU_LOG_JSON` + `AMARU_TRACE` change only with explicit
    `--apply-node-logging` approval (suggestions are always printed; node units
-   are not rewritten by default). Doctor, init, and collector startup share one
-   log-based readiness check (`src/node_logging.rs`).
+   are not rewritten by default).
+6. Registration (`register-ip` / `register-calidus`) is never part of bootstrap.
 
 ## Config axes
 
 | Field | Role |
 |-------|------|
-| `node_systemd_unit` | Cardano/Amaru node unit (discovery for init/doctor) |
+| `node_systemd_unit` | Cardano/Amaru node unit (`After=` / `PartOf=` + discovery) |
 | `node_unit_name` | Journal source unit when `tracer_log_file` is unset |
 | `logfile_host_filter` | File-mode content filter (empty = accept all) |
 
@@ -39,12 +39,22 @@ blockperf doctor --follow 30
 ```
 
 Reports: source access, log format, detected node, peer/block signal counts,
-whether a complete sample was observed, and node-logging readiness (Amaru
-`trace.filter` / `AMARU_TRACE` with `amaru::openblockperf=debug`, Haskell
-startup markers). Distinguishes **config error** vs **insufficient evidence**
-in a quiet window; each actionable finding has a next step.
+whether a complete sample was observed, and node-logging readiness.
+Distinguishes **config error** vs **insufficient evidence** in a quiet window.
 
 ## init
+
+Interactive wizard (default when bootstrap finishes without `--yes`):
+
+```bash
+sudo blockperf init
+```
+
+Prompts for node kind, node systemd unit (with discovery), journal vs
+logfile, network, and node name; runs doctor; prints the planned unit
+(including `PartOf=` on the node); then applies config + systemd.
+
+Unattended:
 
 ```bash
 sudo blockperf init --yes \
@@ -56,43 +66,32 @@ sudo blockperf init --yes \
 sudo blockperf init --dry-run --node-kind amaru
 ```
 
-Detects an existing install, reuses config/API key, prints a redacted plan and
-systemd unit, then applies. Registration: run `blockperf register-ip` or
-`register-calidus` when needed.
+Registration: run `blockperf register-ip` or `register-calidus` when needed.
 
 ## update
 
 ```bash
 blockperf update --check
 sudo blockperf update --yes
-sudo blockperf update --yes --version 0.1.0
+sudo blockperf update --yes --version 3.0.261202
 sudo blockperf update --yes --local-artifact-dir ./dist --allow-replace-local
 ```
 
 Official GitHub Releases are the default. Provenance is recorded under
-`${INSTALL_DIR}/install-provenance.json`. Replacing a local/external binary
-with an official artifact requires `--allow-replace-local`. Concurrent updates
-are serialized; the previous binary is kept as `bin/blockperf.prev` and
-restored if a restart startup check fails.
+`${INSTALL_DIR}/install-provenance.json`. Concurrent updates are serialized;
+the previous binary is kept as `bin/blockperf.prev`.
 
 ### Optional timer (off by default)
 
 See [`contrib/systemd/openblockperf-update.timer`](../contrib/systemd/openblockperf-update.timer).
-Do not enable until you have reviewed `blockperf update --check`. Doctor stays
-usable offline; the collector unit stays unprivileged.
+Do not enable until you have reviewed `blockperf update --check`.
 
-## Shell installer option deltas
+## Bootstrap relationship
 
-Unattended flags (`--yes`, `--update`, `--reinstall`, `--binary` /
-`LOCAL_BINARY`, `RELEASE_VERSION`) still work. `--update` now bootstraps a
-binary if missing, then runs `blockperf update`. Prefer day-2 upgrades via
-`blockperf update` directly. Full wizard install still writes config/unit in
-Bash today and can call `blockperf init` for CLI-driven setup once the binary
-is present (`obp_delegate_init` in the shared helpers).
+```bash
+sudo ./blockperf-install.sh          # binary + interactive init
+sudo ./blockperf-install.sh --yes …  # binary + init --yes
+sudo ./blockperf-install.sh --update # delegates to blockperf update
+```
 
-## Real-relay gate
-
-Run `blockperf doctor` on Haskell and Amaru relays (journal and file) and
-record observations in [acceptance-evidence.md](acceptance-evidence.md) before
-treating CLI-driven install as the default path. Bash remains the first-touch
-bootstrap.
+See [blockperf-install.md](blockperf-install.md).

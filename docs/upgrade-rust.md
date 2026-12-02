@@ -14,30 +14,27 @@
 
 ## Fresh install
 
-Shell installers remain the first-touch bootstrap (download/verify binary, then
-setup). Day-2 diagnostics and upgrades prefer the CLI; see
+The shell script only bootstraps the binary; `blockperf init` is the setup
+wizard. Day-2 diagnostics and upgrades prefer the CLI; see
 [blockperf-cli-setup.md](blockperf-cli-setup.md).
 
-Haskell node:
-
 ```bash
-curl -fsSL https://raw.githubusercontent.com/cardano-foundation/openblockperf/v3.0.0/blockperf-install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/cardano-foundation/openblockperf/main/blockperf-install.sh -o blockperf-install.sh
+chmod +x blockperf-install.sh
+sudo ./blockperf-install.sh
+# Amaru: add --node-kind amaru (or use blockperf-install-amaru.sh)
 ```
 
-Amaru node:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/cardano-foundation/openblockperf/v3.0.0/blockperf-install-amaru.sh | sudo bash
-```
-
-Pin a release: `RELEASE_VERSION=3.0.0 sudo -E bash blockperf-install.sh --yes ...`
-(Only after maintainers publish `v3.0.0`. Until then use `LOCAL_BINARY`.)
+Pin a release: `RELEASE_VERSION=3.0.YYMMDD sudo -E bash blockperf-install.sh --yes ...`
+(Only after maintainers publish that tag. Until then use `LOCAL_BINARY`.)
 
 Local binary (dev host):
 
 ```bash
 ./contrib/build-release.sh
-sudo LOCAL_BINARY=./target/release/blockperf ./blockperf-install.sh --reinstall
+sudo LOCAL_BINARY=./target/release/blockperf ./blockperf-install.sh --yes \
+  --node-kind haskell --node-systemd-unit cardano-node.service
+# or: sudo ./blockperf-install.sh --from-source
 # or: sudo ./target/release/blockperf init --yes --local-build ...
 ```
 

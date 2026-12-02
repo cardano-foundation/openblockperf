@@ -26,12 +26,13 @@ can be categorize into three main parts.
 - Amaru oBPF signal catalogue (for node team / journal):
   [obpf-amaru-signals.md](obpf-amaru-signals.md)
 
-### Installers
+### Install / setup
 
-- Haskell cardano-node: [blockperf-install.md](blockperf-install.md)
-  (`blockperf-install.sh`)
-- Amaru: [blockperf-install-amaru.md](blockperf-install-amaru.md)
-  (`blockperf-install-amaru.sh`)
+- Bootstrap + init wizard: [blockperf-install.md](blockperf-install.md)
+  (`blockperf-install.sh` → `blockperf init`)
+- Amaru notes: [blockperf-install-amaru.md](blockperf-install-amaru.md)
+- CLI day-2 (`doctor` / `init` / `update`): [blockperf-cli-setup.md](blockperf-cli-setup.md)
+- Python→Rust cutover: [upgrade-rust.md](upgrade-rust.md)
 
 Everything is specific to the local cardano-node this client is supposed to
 run with.

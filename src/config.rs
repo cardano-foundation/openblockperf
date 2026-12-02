@@ -104,7 +104,7 @@ pub struct AppSettings {
     pub node_name: String,
     /// Journal source unit when `tracer_log_file` is unset.
     pub node_unit_name: String,
-    /// Cardano/Amaru node systemd unit (discovery for init/doctor only).
+    /// Cardano/Amaru node systemd unit (discovery + openblockperf After=/PartOf=).
     pub node_systemd_unit: String,
     /// Content filter for logfile mode. Empty = accept all lines.
     pub logfile_host_filter: String,
