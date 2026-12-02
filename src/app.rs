@@ -7,7 +7,7 @@ use crate::config::AppSettings;
 use crate::doctor::{collect_source_lines, DoctorOptions, EvidenceKind, Finding};
 use crate::ekg::EkgClient;
 use crate::events::{parse_event, EventError, ParsedEvent};
-use crate::local_metrics::{self, LocalMetricsState};
+use crate::local_metrics::{self, SharedMetrics, UploadResult};
 use crate::logreader::{make_log_reader, NodeLogReader};
 use crate::node_logging::{assess_lines, StartupContext};
 use crate::node_version::resolve_node_version;
@@ -94,6 +94,13 @@ impl Blockperf {
         }
         let pending_reports: Arc<Mutex<Vec<crate::peer_tracker::PeerReport>>> =
             Arc::new(Mutex::new(Vec::new()));
+        let metrics: Option<SharedMetrics> = if settings.local_metrics_enabled {
+            Some(Arc::new(tokio::sync::RwLock::new(
+                local_metrics::LocalMetricsState::default(),
+            )))
+        } else {
+            None
+        };
 
         let features = settings.features.clone();
         info!(
@@ -122,9 +129,10 @@ impl Blockperf {
             let settings = settings.clone();
             let synced = synced.clone();
             let synced_notify = synced_notify.clone();
+            let metrics = metrics.clone();
             let cancel = cancel.clone();
             set.spawn(async move {
-                send_clientinfo_task(api, settings, synced, synced_notify, cancel).await
+                send_clientinfo_task(api, settings, synced, synced_notify, metrics, cancel).await
             });
         }
 
@@ -154,18 +162,24 @@ impl Blockperf {
             let settings = settings.clone();
             let groups = groups.clone();
             let api = api.clone();
+            let metrics = metrics.clone();
+            let pending_reports = pending_reports.clone();
             let cancel = cancel.clone();
-            set.spawn(async move { send_block_samples(settings, groups, api, cancel).await });
+            set.spawn(async move {
+                send_block_samples(settings, groups, api, pending_reports, metrics, cancel).await
+            });
         }
 
         if features.peerevents {
             let tracker = tracker.clone();
             let api = api.clone();
             let pending_reports = pending_reports.clone();
+            let metrics = metrics.clone();
+            let groups = groups.clone();
             let cancel = cancel.clone();
-            set.spawn(
-                async move { flush_peer_reports(tracker, api, pending_reports, cancel).await },
-            );
+            set.spawn(async move {
+                flush_peer_reports(tracker, api, pending_reports, groups, metrics, cancel).await
+            });
         }
 
         {
@@ -181,15 +195,14 @@ impl Blockperf {
             set.spawn(async move { stats_loop(settings, startup_ctx, cancel).await });
         }
 
-        if settings.local_metrics_enabled {
+        if let Some(state) = metrics.clone() {
             let host = settings.local_metrics_host.clone();
             let port = settings.local_metrics_port;
             let cancel = cancel.clone();
-            let state = Arc::new(tokio::sync::RwLock::new(LocalMetricsState::default()));
             info!(
                 bind = %format!("{host}:{port}"),
                 client_edge_poll_interval_secs = settings.client_edge_poll_interval_secs,
-                "local_metrics enabled"
+                "local_metrics enabled (Release 1: local upload/queue/peers; no edge reads yet)"
             );
             set.spawn(async move { local_metrics::serve(host, port, state, cancel).await });
         }
@@ -229,6 +242,7 @@ async fn send_clientinfo_task(
     settings: Arc<AppSettings>,
     synced: Arc<RwLock<bool>>,
     synced_notify: Arc<Notify>,
+    metrics: Option<SharedMetrics>,
     cancel: CancellationToken,
 ) -> Result<()> {
     if settings.sync_check_enabled {
@@ -269,6 +283,7 @@ async fn send_clientinfo_task(
         };
         match result {
             Ok(()) => {
+                local_metrics::record_upload(&metrics, UploadResult::Ok).await;
                 info!(%node_version, "clientinfo submitted");
                 // Stay alive until shutdown so JoinSet does not see a clean exit
                 // as a reason to tear down collectors.
@@ -276,6 +291,8 @@ async fn send_clientinfo_task(
                 return Ok(());
             }
             Err(e) => {
+                local_metrics::record_upload(&metrics, local_metrics::classify_submit_error(&e))
+                    .await;
                 warn!(error = %e, "clientinfo submit failed; retrying");
                 tokio::select! {
                     _ = cancel.cancelled() => return Ok(()),
@@ -592,6 +609,8 @@ async fn send_block_samples(
     settings: Arc<AppSettings>,
     groups: Arc<Mutex<HashMap<String, BlockSampleGroup>>>,
     api: Arc<Mutex<ApiClient>>,
+    pending_reports: Arc<Mutex<Vec<crate::peer_tracker::PeerReport>>>,
+    metrics: Option<SharedMetrics>,
     cancel: CancellationToken,
 ) -> Result<()> {
     let mut tick = interval(Duration::from_secs(
@@ -625,10 +644,16 @@ async fn send_block_samples(
                 groups.remove(key);
             }
         }
+        {
+            let peerevent_q = pending_reports.lock().await.len();
+            let blocksample_q = groups.lock().await.len();
+            local_metrics::set_queues(&metrics, peerevent_q, blocksample_q).await;
+        }
         for (_, sample) in ready {
             let mut api = api.lock().await;
             match api.submit_blocksample(&sample).await {
                 Ok(()) => {
+                    local_metrics::record_upload(&metrics, UploadResult::Ok).await;
                     let hash5: String = sample.block_hash.chars().take(5).collect();
                     let d1 = sample.header_delta;
                     let d2 = sample.block_request_delta;
@@ -641,7 +666,14 @@ async fn send_block_samples(
                         slot = sample.slot,
                     );
                 }
-                Err(e) => warn!(error = %e, "submit blocksample failed"),
+                Err(e) => {
+                    local_metrics::record_upload(
+                        &metrics,
+                        local_metrics::classify_submit_error(&e),
+                    )
+                    .await;
+                    warn!(error = %e, "submit blocksample failed");
+                }
             }
         }
     }
@@ -651,6 +683,8 @@ async fn flush_peer_reports(
     tracker: Arc<Mutex<PeerTracker>>,
     api: Arc<Mutex<ApiClient>>,
     pending_reports: Arc<Mutex<Vec<crate::peer_tracker::PeerReport>>>,
+    groups: Arc<Mutex<HashMap<String, BlockSampleGroup>>>,
+    metrics: Option<SharedMetrics>,
     cancel: CancellationToken,
 ) -> Result<()> {
     let mut tick = interval(Duration::from_secs(5));
@@ -667,11 +701,32 @@ async fn flush_peer_reports(
             let mut t = tracker.lock().await;
             let now = chrono::Utc::now();
             batch.extend(t.expire_stale(now));
+            let peers = t.local_peer_views(true);
+            let open = t.open_count();
+            let useful = t.useful_count();
+            let gen = t.node_generation;
+            local_metrics::set_peer_snapshot(&metrics, peers, open, useful, gen).await;
+        }
+        {
+            let peerevent_q = pending_reports.lock().await.len() + batch.len();
+            let blocksample_q = groups.lock().await.len();
+            local_metrics::set_queues(&metrics, peerevent_q, blocksample_q).await;
         }
         let mut api = api.lock().await;
         for report in batch {
-            if let Err(e) = api.submit_peer_report(&report).await {
-                warn!(error = %e, "submit peerevent failed");
+            match api.submit_peer_report(&report).await {
+                Ok(true) => {
+                    local_metrics::record_upload(&metrics, UploadResult::Ok).await;
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    local_metrics::record_upload(
+                        &metrics,
+                        local_metrics::classify_submit_error(&e),
+                    )
+                    .await;
+                    warn!(error = %e, "submit peerevent failed");
+                }
             }
         }
     }

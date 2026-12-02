@@ -201,13 +201,14 @@ impl ApiClient {
         Ok(())
     }
 
-    pub async fn submit_peer_report(&mut self, report: &PeerReport) -> Result<()> {
+    /// Returns `true` when an HTTP submit was performed.
+    pub async fn submit_peer_report(&mut self, report: &PeerReport) -> Result<bool> {
         if !report.change_type.reportable() && report.event_role == EventRole::Temperature {
-            return Ok(());
+            return Ok(false);
         }
         let body = PeerEventRequest::from_report(report, &self.settings.obfuscate_ips);
         let _: serde_json::Value = self.post_json("submit/peerevent", &body).await?;
-        Ok(())
+        Ok(true)
     }
 
     pub async fn submit_clientinfo(

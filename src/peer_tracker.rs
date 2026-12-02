@@ -3,8 +3,30 @@
 use crate::events::{PeerEvent, PeerEventChangeType};
 use crate::peer::{connection_key, submit_port, CloseReason, EventRole, PeerDirection, PeerState};
 use chrono::{DateTime, Duration, Utc};
+use serde::Serialize;
 use std::collections::HashMap;
 use uuid::Uuid;
+
+/// Local JSON row for `GET /api/v1/peers` (no edge enrichment).
+#[derive(Debug, Clone, Serialize)]
+pub struct LocalPeerView {
+    pub session_id: String,
+    pub node_generation: u64,
+    pub remote_addr: String,
+    pub remote_port: i32,
+    pub local_addr: String,
+    pub local_port: i32,
+    pub we_dialed: Option<bool>,
+    pub ig_temperature: String,
+    pub outbound_temperature: String,
+    pub useful: bool,
+    pub n2n_version: Option<i32>,
+    pub diffusion_mode: Option<String>,
+    pub peer_sharing: Option<String>,
+    pub peras_support: Option<String>,
+    pub opened_at: DateTime<Utc>,
+    pub last_signal: DateTime<Utc>,
+}
 
 const GENERATION_DEBOUNCE_SECS: i64 = 2;
 
@@ -293,6 +315,36 @@ impl PeerTracker {
 
     pub fn useful_count(&self) -> usize {
         self.open.values().filter(|s| s.useful).count()
+    }
+
+    /// Operator-facing open sessions for the local metrics listener.
+    /// When `all` is false, only **useful** open sessions are returned.
+    pub fn local_peer_views(&self, all: bool) -> Vec<LocalPeerView> {
+        let mut rows: Vec<LocalPeerView> = self
+            .open
+            .values()
+            .filter(|s| all || s.useful)
+            .map(|s| LocalPeerView {
+                session_id: s.session_id.clone(),
+                node_generation: s.node_generation,
+                remote_addr: s.remote_addr.clone(),
+                remote_port: submit_port(s.remote_port),
+                local_addr: s.local_addr.clone(),
+                local_port: s.local_port,
+                we_dialed: s.we_dialed,
+                ig_temperature: s.ig_temperature.as_str().to_string(),
+                outbound_temperature: s.outbound_temperature.as_str().to_string(),
+                useful: s.useful,
+                n2n_version: s.n2n_version,
+                diffusion_mode: s.diffusion_mode.clone(),
+                peer_sharing: s.peer_sharing.clone(),
+                peras_support: s.peras_support.clone(),
+                opened_at: s.opened_at,
+                last_signal: s.last_signal.unwrap_or(s.opened_at),
+            })
+            .collect();
+        rows.sort_by(|a, b| a.opened_at.cmp(&b.opened_at));
+        rows
     }
 
     /// Refresh last_signal on open sessions for this IP (header/body).
