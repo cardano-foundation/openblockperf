@@ -47,7 +47,7 @@ pub struct PeerEventRequest {
 }
 
 impl PeerEventRequest {
-    pub fn from_report(report: &PeerReport, obfuscate_ips: &[String]) -> Self {
+    pub fn from_report(report: &PeerReport, obfuscate_internal_ips: &[String]) -> Self {
         let duplex = matches!(
             (report.peer.state_inbound, report.peer.state_outbound),
             (
@@ -58,9 +58,9 @@ impl PeerEventRequest {
         Self {
             at: report.at,
             direction: report.direction.as_str().to_string(),
-            local_addr: obfuscate_addr(&report.peer.local_addr, obfuscate_ips),
+            local_addr: obfuscate_addr(&report.peer.local_addr, obfuscate_internal_ips),
             local_port: report.peer.local_port,
-            remote_addr: obfuscate_addr(&report.peer.remote_addr, obfuscate_ips),
+            remote_addr: obfuscate_addr(&report.peer.remote_addr, obfuscate_internal_ips),
             remote_port: report.remote_port,
             change_type: report.change_type.as_str().to_string(),
             last_seen: report.peer.last_signal.unwrap_or(report.at),
@@ -192,7 +192,7 @@ impl ApiClient {
 
     pub async fn submit_blocksample(&mut self, sample: &BlockSample) -> Result<()> {
         let mut payload = sample.clone();
-        let ips = &self.settings.obfuscate_ips;
+        let ips = &self.settings.obfuscate_internal_ips;
         payload.header_remote_addr = obfuscate_addr(&payload.header_remote_addr, ips);
         payload.header2_remote_addr = obfuscate_addr(&payload.header2_remote_addr, ips);
         payload.header3_remote_addr = obfuscate_addr(&payload.header3_remote_addr, ips);
@@ -217,7 +217,7 @@ impl ApiClient {
         if !report.change_type.reportable() && report.event_role == EventRole::Temperature {
             return Ok(false);
         }
-        let body = PeerEventRequest::from_report(report, &self.settings.obfuscate_ips);
+        let body = PeerEventRequest::from_report(report, &self.settings.obfuscate_internal_ips);
         let _: serde_json::Value = self.post_json("submit/peerevent", &body).await?;
         Ok(true)
     }

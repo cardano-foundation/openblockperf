@@ -89,7 +89,14 @@ pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()
     if !opts.skip_doctor {
         println!();
         println!("running doctor against the planned log source...");
-        let report = run_doctor(&settings, DoctorOptions::default()).await?;
+        let report = run_doctor(
+            &settings,
+            DoctorOptions {
+                interactive: !opts.yes,
+                ..Default::default()
+            },
+        )
+        .await?;
         report.print_human();
         let logging_cfg_err = report
             .logging_readiness
@@ -267,8 +274,8 @@ fn apply_init_overrides(settings: &mut AppSettings, opts: &InitOptions) -> Resul
 
 fn apply_kind_defaults(settings: &mut AppSettings) {
     if settings.node_kind == "amaru" {
-        // Product default until Amaru network stack emits peerevents.
-        settings.features.peerevents = false;
+        // Do not clobber features.peer_events here: interactive wizard / unattended
+        // defaults already chose it. Only adjust non-feature kind defaults.
         settings.sync_check_enabled = false;
         if settings.ekg_url.contains("12798") {
             settings.ekg_url = "http://127.0.0.1:8889/metrics".into();
@@ -278,6 +285,10 @@ fn apply_kind_defaults(settings: &mut AppSettings) {
 
 fn apply_unattended_defaults(settings: &mut AppSettings) -> Result<()> {
     resolve_node_kind(settings)?;
+    if settings.node_kind == "amaru" {
+        // Product default until Amaru network stack emits peer_events.
+        settings.features.peer_events = false;
+    }
     if settings.node_systemd_unit.is_empty() {
         if let Some(guess) = pick_default_node_unit(settings.node_kind.as_str()) {
             settings.node_systemd_unit = guess;
@@ -327,6 +338,10 @@ fn run_interactive_wizard(settings: &mut AppSettings, opts: &InitOptions) -> Res
         };
     }
     println!("node_kind={}", settings.node_kind);
+    if settings.node_kind == "amaru" {
+        // Default off until Amaru emits peer_events; wizard still asks.
+        settings.features.peer_events = false;
+    }
 
     // 2) Node systemd unit (establishment dependency for PartOf/After)
     if opts.node_systemd_unit.is_none() {
@@ -349,10 +364,16 @@ fn run_interactive_wizard(settings: &mut AppSettings, opts: &InitOptions) -> Res
                 settings.node_kind
             );
         }
-        let chosen = prompt_line(
-            "Cardano/Amaru node systemd unit (After=/PartOf= dependency)",
-            &default,
-        )?;
+        let unit_prompt = match settings.node_kind.as_str() {
+            "amaru" => "Amaru node systemd unit (After=/PartOf= dependency)",
+            "haskell" => "Haskell node systemd unit (After=/PartOf= dependency)",
+            other => {
+                // Fallback if kind is unexpected; keep wording node-agnostic.
+                let _ = other;
+                "Node systemd unit (After=/PartOf= dependency)"
+            }
+        };
+        let chosen = prompt_line(unit_prompt, &default)?;
         settings.node_systemd_unit = normalize_unit_name(&chosen);
     }
     if settings.node_systemd_unit.is_empty() {
@@ -449,8 +470,85 @@ fn run_interactive_wizard(settings: &mut AppSettings, opts: &InitOptions) -> Res
         }
     }
 
+    // 6) Features (each default Yes; operator may opt out)
+    prompt_feature_flags(settings)?;
+
     println!();
     println!("wizard values locked in; doctor runs next.");
+    Ok(())
+}
+
+fn prompt_feature_flags(settings: &mut AppSettings) -> Result<()> {
+    use crate::config::CheckUpdates;
+
+    println!();
+    println!("### Features ###");
+    println!("Each feature is low impact; default is Yes. Answer n to opt out.");
+    println!();
+
+    settings.features.block_sample = confirm_default_yes(
+        "Enable block_sample?",
+        "Collect block propagation samples (header/fetch/adopt timing) and submit them to the edge. Resource impact: negligible (log parse already running).",
+    )?;
+
+    let peer_default = settings.features.peer_events;
+    settings.features.peer_events = if peer_default {
+        confirm_default_yes(
+            "Enable peer_events?",
+            "Track peer connection lifecycle (open/temperature/close) and submit peer sessions. Resource impact: low (in-memory peer map).",
+        )?
+    } else {
+        // Amaru product default is off; still ask, but default No.
+        confirm_default_no(
+            "Enable peer_events?",
+            "Track peer connection lifecycle (open/temperature/close) and submit peer sessions. Resource impact: low. Recommended off for Amaru until its network stack emits these signals.",
+        )?
+    };
+
+    settings.features.node_stats = confirm_default_yes(
+        "Enable node_stats?",
+        "Periodically collect node process version/RSS (and related) and submit to the edge. Resource impact: negligible (hourly by default).",
+    )?;
+
+    settings.features.host_stats = confirm_default_yes(
+        "Enable host_stats?",
+        "Periodically collect host CPU/memory/disk usage and submit to the edge. Resource impact: negligible (hourly by default).",
+    )?;
+
+    if settings.features.peer_events {
+        settings.features.peer_traceroute = confirm_default_yes(
+            "Enable peer_traceroute?",
+            "Enrich peer_events with TCP traceroute toward remotes when available. Resource impact: low-moderate (extra probes). Requires peer_events.",
+        )?;
+    } else {
+        settings.features.peer_traceroute = false;
+    }
+    settings.peer_traceroute_enabled = settings.features.peer_traceroute;
+
+    if confirm_default_yes(
+        "Enable obfuscate_internal_ips?",
+        "Rewrite listed/internal addresses to 0.0.0.0 or :: before submit so private endpoints are not uploaded raw. Resource impact: none. With an empty list, only addresses you add later are rewritten.",
+    )? {
+        // Keep any existing list; ensure key is present. Operators can edit config later.
+        if settings.obfuscate_internal_ips.is_empty() {
+            println!("  (list empty for now; add addresses in config if needed)");
+        }
+    } else {
+        settings.obfuscate_internal_ips.clear();
+    }
+
+    println!();
+    println!("check_updates controls GitHub Releases checks for newer blockperf builds.");
+    println!("  off     — never check");
+    println!("  notify  — log/CLI banner when a newer stable exists (recommended)");
+    println!("  auto    — attempt `blockperf update --yes` on newer stable; notify on failure");
+    let raw = prompt_line(
+        "check_updates (off|notify|auto)",
+        settings.check_updates.as_str(),
+    )?;
+    settings.check_updates = CheckUpdates::parse(raw.trim())
+        .ok_or_else(|| anyhow::anyhow!("check_updates must be off|notify|auto, got {raw:?}"))?;
+
     Ok(())
 }
 
@@ -622,7 +720,8 @@ fn render_config_json(settings: &AppSettings) -> Result<String> {
         "tracer_log_file": settings.tracer_log_file.as_ref().map(|p| p.display().to_string()),
         "local_addr": settings.local_addr,
         "local_port": settings.local_port,
-        "obfuscate_ips": settings.obfuscate_ips,
+        "obfuscate_internal_ips": settings.obfuscate_internal_ips,
+        "check_updates": settings.check_updates.as_str(),
         "ekg_url": settings.ekg_url,
         "sync_check_enabled": settings.sync_check_enabled,
         "sync_check_interval": settings.sync_check_interval,
@@ -641,10 +740,10 @@ fn render_config_json(settings: &AppSettings) -> Result<String> {
         "stats_interval_secs": settings.stats_interval_secs,
         "stats_disk_path": settings.stats_disk_path,
         "features": {
-            "blocksample": features.blocksample,
-            "peerevents": features.peerevents,
-            "nodestats": features.nodestats,
-            "hoststats": features.hoststats,
+            "block_sample": features.block_sample,
+            "peer_events": features.peer_events,
+            "node_stats": features.node_stats,
+            "host_stats": features.host_stats,
             "peer_traceroute": features.peer_traceroute,
         },
     });
@@ -744,6 +843,35 @@ fn prompt_line(prompt: &str, default: &str) -> Result<String> {
 
 fn confirm(prompt: &str) -> Result<bool> {
     print!("{prompt} [y/N] ");
+    let _ = io::stdout().flush();
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    Ok(matches!(
+        line.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
+}
+
+fn confirm_default_yes(title: &str, explain: &str) -> Result<bool> {
+    println!();
+    println!("### {title} ###");
+    println!("{explain}");
+    print!("Proceed? [Y/n] ");
+    let _ = io::stdout().flush();
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    let t = line.trim().to_ascii_lowercase();
+    if t.is_empty() {
+        return Ok(true);
+    }
+    Ok(matches!(t.as_str(), "y" | "yes"))
+}
+
+fn confirm_default_no(title: &str, explain: &str) -> Result<bool> {
+    println!();
+    println!("### {title} ###");
+    println!("{explain}");
+    print!("Proceed? [y/N] ");
     let _ = io::stdout().flush();
     let mut line = String::new();
     io::stdin().read_line(&mut line)?;

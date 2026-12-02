@@ -117,6 +117,8 @@ pub struct DoctorOptions {
     pub follow_secs: Option<u64>,
     /// When set, read this file instead of settings.tracer_log_file / journal.
     pub force_file: Option<PathBuf>,
+    /// Offer restart / skip-startup recovery when startup markers are missing.
+    pub interactive: bool,
 }
 
 impl Default for DoctorOptions {
@@ -126,16 +128,25 @@ impl Default for DoctorOptions {
             max_lines: DEFAULT_MAX_LINES,
             follow_secs: None,
             force_file: None,
+            interactive: false,
         }
     }
 }
 
 pub async fn run_doctor(settings: &AppSettings, opts: DoctorOptions) -> Result<DoctorReport> {
+    let mut report = run_doctor_once(settings, &opts).await?;
+    if opts.interactive {
+        report = maybe_recover_startup_evidence(settings, &opts, report).await?;
+    }
+    Ok(report)
+}
+
+async fn run_doctor_once(settings: &AppSettings, opts: &DoctorOptions) -> Result<DoctorReport> {
     let max_lines = opts.max_lines.clamp(1, HARD_MAX_LINES);
     let mut findings = Vec::new();
 
     let (source_label, access_kind, access_detail, lines) =
-        collect_source_lines(settings, &opts, max_lines, &mut findings).await?;
+        collect_source_lines(settings, opts, max_lines, &mut findings).await?;
 
     let mut report = DoctorReport {
         source_label,
@@ -172,6 +183,225 @@ pub async fn run_doctor(settings: &AppSettings, opts: DoctorOptions) -> Result<D
 
     analyze_lines(settings, &lines, &mut report);
     Ok(report)
+}
+
+fn startup_insufficient(report: &DoctorReport) -> bool {
+    report.findings.iter().any(|f| {
+        f.kind == EvidenceKind::InsufficientEvidence
+            && (f.topic == "haskell_startup" || f.topic == "amaru_startup")
+    })
+}
+
+async fn maybe_recover_startup_evidence(
+    settings: &AppSettings,
+    opts: &DoctorOptions,
+    mut report: DoctorReport,
+) -> Result<DoctorReport> {
+    use std::io::{self, IsTerminal, Write};
+
+    if !startup_insufficient(&report) {
+        return Ok(report);
+    }
+    if !io::stdin().is_terminal() {
+        return Ok(report);
+    }
+
+    let unit = if settings.node_systemd_unit.is_empty() {
+        settings.node_unit_name.clone()
+    } else {
+        settings.node_systemd_unit.clone()
+    };
+
+    println!();
+    println!("### Startup evidence ###");
+    println!(
+        "Startup markers were not found in the current log window \
+         (common if the node was not restarted recently)."
+    );
+    println!();
+    println!("1) Restart node unit {unit}, wait, re-scan for startup + first block samples");
+    println!(
+        "2) Skip startup/version check; verify live block samples{}",
+        if settings.node_kind == "haskell" || settings.node_kind == "auto" {
+            " (and metrics for Haskell)"
+        } else {
+            ""
+        }
+    );
+    println!("A) Abort (keep current findings)");
+    print!("Choice [1/2/A]: ");
+    let _ = io::stdout().flush();
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    let choice = line.trim().to_ascii_lowercase();
+
+    match choice.as_str() {
+        "1" => {
+            report = recover_via_node_restart(settings, opts, &unit).await?;
+        }
+        "2" => {
+            apply_skip_startup_check(settings, &mut report).await;
+        }
+        _ => {
+            println!("keeping current doctor findings.");
+        }
+    }
+    Ok(report)
+}
+
+async fn recover_via_node_restart(
+    settings: &AppSettings,
+    opts: &DoctorOptions,
+    unit: &str,
+) -> Result<DoctorReport> {
+    if unit.is_empty() {
+        bail!("no node systemd unit configured to restart");
+    }
+    println!("restarting {unit} via systemctl…");
+    let status = Command::new("systemctl")
+        .args(["restart", unit])
+        .status()
+        .with_context(|| format!("systemctl restart {unit}"))?;
+    if !status.success() {
+        bail!(
+            "systemctl restart {unit} failed (need privileges?). \
+             Re-run doctor as root/sudo or choose option 2 to skip startup check."
+        );
+    }
+
+    const WAIT_SECS: u64 = 150;
+    const POLL_SECS: u64 = 15;
+    println!("waiting up to {WAIT_SECS}s for startup markers / block samples…");
+    let mut waited = 0u64;
+    let mut last = None;
+    while waited <= WAIT_SECS {
+        tokio::time::sleep(Duration::from_secs(POLL_SECS)).await;
+        waited += POLL_SECS;
+        let widened = DoctorOptions {
+            window_secs: opts.window_secs.max(WAIT_SECS + 60),
+            max_lines: opts.max_lines.max(2000),
+            follow_secs: None,
+            force_file: opts.force_file.clone(),
+            interactive: false,
+        };
+        let report = run_doctor_once(settings, &widened).await?;
+        let startup_ok = !startup_insufficient(&report);
+        let samples_ok =
+            report.complete_sample || report.signals.headers > 0 || report.signals.completes > 0;
+        println!(
+            "  t+{waited}s: startup_ok={startup_ok} samples_ok={samples_ok} lines={}",
+            report.lines_read
+        );
+        if startup_ok || samples_ok {
+            return Ok(report);
+        }
+        last = Some(report);
+    }
+    Ok(last.unwrap_or_else(|| DoctorReport {
+        source_label: String::new(),
+        source_access: EvidenceKind::InsufficientEvidence,
+        source_access_detail: "restart wait timed out".into(),
+        log_format: LogFormat::Unknown,
+        detected_node: "undetermined".into(),
+        lines_read: 0,
+        signals: SignalCounts::default(),
+        complete_sample: false,
+        findings: vec![Finding {
+            kind: EvidenceKind::InsufficientEvidence,
+            topic: "startup_recovery".into(),
+            detail: format!(
+                "restarted {unit} but no startup markers or block samples within {WAIT_SECS}s"
+            ),
+            next_action: Some(
+                "check node logging TraceOptions / journal unit; widen window; re-run doctor"
+                    .into(),
+            ),
+        }],
+        startup: None,
+        logging_readiness: None,
+    }))
+}
+
+async fn apply_skip_startup_check(settings: &AppSettings, report: &mut DoctorReport) {
+    report.findings.retain(|f| {
+        !(f.kind == EvidenceKind::InsufficientEvidence
+            && (f.topic == "haskell_startup" || f.topic == "amaru_startup"))
+    });
+    report.findings.push(Finding {
+        kind: EvidenceKind::Ok,
+        topic: "startup_check".into(),
+        detail:
+            "startup/version check skipped by operator; relying on live block samples / metrics"
+                .into(),
+        next_action: None,
+    });
+
+    let live = report.complete_sample
+        || report.signals.headers > 0
+        || report.signals.completes > 0
+        || report.signals.requests > 0;
+    if live {
+        report.findings.push(Finding {
+            kind: EvidenceKind::Ok,
+            topic: "block_sample".into(),
+            detail: format!(
+                "live block signals in window (header={} request={} complete={})",
+                report.signals.headers, report.signals.requests, report.signals.completes
+            ),
+            next_action: None,
+        });
+    } else {
+        report.findings.push(Finding {
+            kind: EvidenceKind::InsufficientEvidence,
+            topic: "block_sample".into(),
+            detail:
+                "no live block_sample signals in the current window after skipping startup check"
+                    .into(),
+            next_action: Some(
+                "wait for traffic, widen --window, or use --follow while the node is propagating"
+                    .into(),
+            ),
+        });
+    }
+
+    if matches!(settings.node_kind.as_str(), "haskell" | "auto") {
+        match crate::ekg::EkgClient::new(&settings.ekg_url) {
+            Ok(client) => match client.get_node_version().await {
+                Ok(v) => {
+                    report.findings.push(Finding {
+                        kind: EvidenceKind::Ok,
+                        topic: "metrics".into(),
+                        detail: format!(
+                            "Haskell metrics reachable at {}; version={v}",
+                            settings.ekg_url
+                        ),
+                        next_action: None,
+                    });
+                }
+                Err(e) => {
+                    report.findings.push(Finding {
+                        kind: EvidenceKind::InsufficientEvidence,
+                        topic: "metrics".into(),
+                        detail: format!(
+                            "could not read node version from {}: {e}",
+                            settings.ekg_url
+                        ),
+                        next_action: Some(
+                            "confirm ekg_url / Prometheus scrape endpoint is reachable".into(),
+                        ),
+                    });
+                }
+            },
+            Err(e) => {
+                report.findings.push(Finding {
+                    kind: EvidenceKind::ConfigError,
+                    topic: "metrics".into(),
+                    detail: format!("invalid ekg_url {}: {e}", settings.ekg_url),
+                    next_action: None,
+                });
+            }
+        }
+    }
 }
 
 /// Collect recent JSON lines from configured file or journal (shared with runtime).

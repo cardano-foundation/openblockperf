@@ -3,10 +3,11 @@
 use crate::amaru::{is_amaru_message, AmaruPeerBridge};
 use crate::apiclient::ApiClient;
 use crate::blocksample::BlockSampleGroup;
-use crate::config::AppSettings;
+use crate::config::{AppSettings, CheckUpdates};
 use crate::doctor::{collect_source_lines, DoctorOptions, EvidenceKind, Finding};
 use crate::ekg::EkgClient;
 use crate::events::{parse_event, EventError, ParsedEvent};
+use crate::install_paths::DEFAULT_INSTALL_DIR;
 use crate::local_metrics::{self, SharedMetrics, UploadResult};
 use crate::logreader::{make_log_reader, NodeLogReader};
 use crate::node_logging::{assess_lines, StartupContext};
@@ -16,9 +17,11 @@ use crate::release_check::{
     check_default_repo, log_service_update_banner, DEFAULT_CHECK_INTERVAL_SECS,
 };
 use crate::sysstats;
+use crate::update_cmd::{run_update, UpdateOptions};
 use anyhow::Result;
 use futures::StreamExt;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{Mutex, Notify, RwLock};
 use tokio::time::{interval, Duration};
@@ -107,14 +110,14 @@ impl Blockperf {
 
         let features = settings.features.clone();
         info!(
-            blocksample = features.blocksample,
-            peerevents = features.peerevents,
-            nodestats = features.nodestats,
-            hoststats = features.hoststats,
+            blocksample = features.block_sample,
+            peerevents = features.peer_events,
+            nodestats = features.node_stats,
+            hoststats = features.host_stats,
             peer_traceroute = features.peer_traceroute,
             "collector features"
         );
-        if !features.peerevents {
+        if !features.peer_events {
             info!("peerevents not enabled");
         }
         if features.peer_traceroute {
@@ -149,7 +152,7 @@ impl Blockperf {
             );
         }
 
-        if features.blocksample || features.peerevents {
+        if features.block_sample || features.peer_events {
             let settings = settings.clone();
             let tracker = tracker.clone();
             let groups = groups.clone();
@@ -161,7 +164,7 @@ impl Blockperf {
             });
         }
 
-        if features.blocksample {
+        if features.block_sample {
             let settings = settings.clone();
             let groups = groups.clone();
             let api = api.clone();
@@ -173,7 +176,7 @@ impl Blockperf {
             });
         }
 
-        if features.peerevents {
+        if features.peer_events {
             let tracker = tracker.clone();
             let api = api.clone();
             let pending_reports = pending_reports.clone();
@@ -191,7 +194,7 @@ impl Blockperf {
             set.spawn(async move { refresh_api_endpoints(api, cancel).await });
         }
 
-        if features.nodestats || features.hoststats {
+        if features.node_stats || features.host_stats {
             let settings = settings.clone();
             let startup_ctx = startup_ctx.clone();
             let api = api.clone();
@@ -200,9 +203,10 @@ impl Blockperf {
             set.spawn(async move { stats_loop(settings, startup_ctx, api, metrics, cancel).await });
         }
 
-        {
+        if settings.check_updates != CheckUpdates::Off {
+            let settings = settings.clone();
             let cancel = cancel.clone();
-            set.spawn(async move { update_check_loop(cancel).await });
+            set.spawn(async move { update_check_loop(settings, cancel).await });
         }
 
         if let Some(state) = metrics.clone() {
@@ -417,7 +421,7 @@ async fn process_events(
 
             if kind == "amaru" || (kind == "auto" && amaru) {
                 let mut batch = Vec::new();
-                if settings.features.blocksample {
+                if settings.features.block_sample {
                     match amaru_bridge.parse_block_events(&raw) {
                         Ok(Some(events)) => batch = events,
                         Ok(None) => {}
@@ -426,7 +430,7 @@ async fn process_events(
                         }
                     }
                 }
-                if settings.features.peerevents {
+                if settings.features.peer_events {
                     let peer_reports = {
                         let mut t = tracker.lock().await;
                         amaru_bridge.apply_message(&mut t, &raw)
@@ -436,7 +440,7 @@ async fn process_events(
                 for parsed in batch {
                     match parsed {
                         ParsedEvent::DownloadedHeader(ref e) => {
-                            if !settings.features.blocksample {
+                            if !settings.features.block_sample {
                                 continue;
                             }
                             let hash = e.block_hash.clone();
@@ -445,13 +449,13 @@ async fn process_events(
                                 BlockSampleGroup::new(hash, (*settings).clone())
                             });
                             let _ = group.add_parsed(ParsedEvent::DownloadedHeader(e.clone()));
-                            if settings.features.peerevents {
+                            if settings.features.peer_events {
                                 let mut t = tracker.lock().await;
                                 let _ = t.touch_signal_addr(&e.endpoints.remote_addr, e.at);
                             }
                         }
                         ParsedEvent::SendFetchRequest(ref e) => {
-                            if !settings.features.blocksample {
+                            if !settings.features.block_sample {
                                 continue;
                             }
                             let hash = e.block_hash.clone();
@@ -462,7 +466,7 @@ async fn process_events(
                             let _ = group.add_parsed(ParsedEvent::SendFetchRequest(e.clone()));
                         }
                         ParsedEvent::CompletedBlockFetch(ref e) => {
-                            if !settings.features.blocksample {
+                            if !settings.features.block_sample {
                                 continue;
                             }
                             let hash = e.block_hash.clone();
@@ -471,13 +475,13 @@ async fn process_events(
                                 let _ =
                                     group.add_parsed(ParsedEvent::CompletedBlockFetch(e.clone()));
                             }
-                            if settings.features.peerevents {
+                            if settings.features.peer_events {
                                 let mut t = tracker.lock().await;
                                 let _ = t.touch_signal_addr(&e.endpoints.remote_addr, e.at);
                             }
                         }
                         ParsedEvent::ChainAdopt(ref e) => {
-                            if !settings.features.blocksample {
+                            if !settings.features.block_sample {
                                 continue;
                             }
                             let hash = e.block_hash.clone();
@@ -504,7 +508,7 @@ async fn process_events(
             for parsed in batch {
                 match parsed {
                     ParsedEvent::DownloadedHeader(ref e) => {
-                        if !settings.features.blocksample {
+                        if !settings.features.block_sample {
                             continue;
                         }
                         let hash = e.block_hash.clone();
@@ -513,13 +517,13 @@ async fn process_events(
                             .entry(hash.clone())
                             .or_insert_with(|| BlockSampleGroup::new(hash, (*settings).clone()));
                         let _ = group.add_parsed(ParsedEvent::DownloadedHeader(e.clone()));
-                        if settings.features.peerevents {
+                        if settings.features.peer_events {
                             let mut t = tracker.lock().await;
                             let _ = t.touch_signal_addr(&e.endpoints.remote_addr, e.at);
                         }
                     }
                     ParsedEvent::SendFetchRequest(ref e) => {
-                        if !settings.features.blocksample {
+                        if !settings.features.block_sample {
                             continue;
                         }
                         let hash = e.block_hash.clone();
@@ -530,7 +534,7 @@ async fn process_events(
                         let _ = group.add_parsed(ParsedEvent::SendFetchRequest(e.clone()));
                     }
                     ParsedEvent::CompletedBlockFetch(ref e) => {
-                        if !settings.features.blocksample {
+                        if !settings.features.block_sample {
                             continue;
                         }
                         let hash = e.block_hash.clone();
@@ -538,13 +542,13 @@ async fn process_events(
                         if let Some(group) = groups.get_mut(&hash) {
                             let _ = group.add_parsed(ParsedEvent::CompletedBlockFetch(e.clone()));
                         }
-                        if settings.features.peerevents {
+                        if settings.features.peer_events {
                             let mut t = tracker.lock().await;
                             let _ = t.touch_signal_addr(&e.endpoints.remote_addr, e.at);
                         }
                     }
                     ParsedEvent::ChainAdopt(ref e) => {
-                        if !settings.features.blocksample {
+                        if !settings.features.block_sample {
                             continue;
                         }
                         let hash = e.block_hash.clone();
@@ -554,7 +558,7 @@ async fn process_events(
                         }
                     }
                     ParsedEvent::HandshakeSuccess(ref h) => {
-                        if !settings.features.peerevents {
+                        if !settings.features.peer_events {
                             continue;
                         }
                         let reports = {
@@ -575,7 +579,7 @@ async fn process_events(
                         pending_reports.lock().await.extend(reports);
                     }
                     ParsedEvent::Peer(ref p) => {
-                        if !settings.features.peerevents {
+                        if !settings.features.peer_events {
                             continue;
                         }
                         let reports = {
@@ -585,7 +589,7 @@ async fn process_events(
                         pending_reports.lock().await.extend(reports);
                     }
                     ParsedEvent::NetworkLifecycle(ref n) => {
-                        if !settings.features.peerevents {
+                        if !settings.features.peer_events {
                             continue;
                         }
                         let reports = {
@@ -761,7 +765,8 @@ async fn refresh_api_endpoints(
 }
 
 /// Periodic GitHub Releases check; logs a loud banner when a newer stable exists.
-async fn update_check_loop(cancel: CancellationToken) -> Result<()> {
+/// When `check_updates=auto`, attempts `blockperf update --yes` and falls back to notify.
+async fn update_check_loop(settings: Arc<AppSettings>, cancel: CancellationToken) -> Result<()> {
     let mut tick = interval(Duration::from_secs(DEFAULT_CHECK_INTERVAL_SECS));
     // First tick fires immediately; that is intentional so operators see a
     // notice soon after service start.
@@ -771,7 +776,40 @@ async fn update_check_loop(cancel: CancellationToken) -> Result<()> {
             _ = tick.tick() => {}
         }
         match check_default_repo().await {
-            Ok(notice) => log_service_update_banner(&notice),
+            Ok(notice) => {
+                log_service_update_banner(&notice);
+                if settings.check_updates == CheckUpdates::Auto
+                    && notice.newer_stable_than_current().is_some()
+                {
+                    let install_dir = std::env::var("OPENBLOCKPERF_INSTALL_DIR")
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|_| PathBuf::from(DEFAULT_INSTALL_DIR));
+                    warn!(
+                        install_dir = %install_dir.display(),
+                        "check_updates=auto: attempting blockperf update --yes"
+                    );
+                    match run_update(UpdateOptions {
+                        install_dir,
+                        check_only: false,
+                        yes: true,
+                        version: None,
+                        local_artifact_dir: None,
+                        allow_replace_local: false,
+                        allow_beta: false,
+                        github_repo: "cardano-foundation/openblockperf".into(),
+                        skip_version_smoke: false,
+                    })
+                    .await
+                    {
+                        Ok(()) => {
+                            info!("check_updates=auto: update finished; restart service to run new binary");
+                        }
+                        Err(e) => {
+                            warn!(error = %e, "check_updates=auto: update failed; staying on notify banner");
+                        }
+                    }
+                }
+            }
             Err(e) => {
                 tracing::debug!(error = %e, "update check skipped");
             }
@@ -850,6 +888,7 @@ async fn check_node_logging_at_startup(settings: &AppSettings) -> Option<Startup
         max_lines: 2_000,
         follow_secs: None,
         force_file: None,
+        interactive: false,
     };
     match collect_source_lines(settings, &opts, opts.max_lines, &mut findings).await {
         Ok((_label, access, detail, lines)) => {

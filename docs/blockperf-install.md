@@ -89,6 +89,10 @@ Default: `/opt/cardano/openblockperf/config.json` (`chmod 640`).
 | `node_kind` | `haskell` or `amaru` |
 | `network` | `mainnet` / `preprod` / `preview` |
 | `api_key` | From `register-*` or `--api-key` |
+| `local_addr` / `local_port` | Payload/fallback local endpoint identity (not used to dial the node) |
+| `obfuscate_internal_ips` | Extra IPs rewritten before submit |
+| `check_updates` | `off` / `notify` / `auto` |
+| `features.block_sample` etc. | Collector toggles (underscore names) |
 
 ## Updates (no shell)
 
@@ -99,6 +103,7 @@ sudo blockperf update --yes --version 3.11.261202
 sudo blockperf update --yes --allow-beta   # beta only when you mean it
 ```
 
-`doctor`, `init`, and other CLI commands print a banner when a newer stable
-release exists. The `run` service logs the same notice periodically with
-`################` fences in the journal.
+With `check_updates=notify` (default), `doctor` / `init` / other CLI commands
+print a banner when a newer stable exists, and the `run` service logs the same
+notice periodically. `check_updates=off` disables checks; `auto` attempts
+`blockperf update --yes` and falls back to the notify banner on failure.

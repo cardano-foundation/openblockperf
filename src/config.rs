@@ -61,26 +61,57 @@ impl Network {
 
 pub const DEFAULT_API_SRV: &str = "_obpf._tcp.network.cardano.org";
 
+/// How the client reacts to newer GitHub Releases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CheckUpdates {
+    /// Never query GitHub Releases.
+    Off,
+    /// Log / print a banner when a newer stable exists (default).
+    #[default]
+    Notify,
+    /// Attempt `blockperf update --yes` when a newer stable exists; fall back to notify on failure.
+    Auto,
+}
+
+impl CheckUpdates {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Notify => "notify",
+            Self::Auto => "auto",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" | "false" | "0" | "disabled" | "no" => Some(Self::Off),
+            "notify" | "info" | "banner" | "yes" | "true" | "1" => Some(Self::Notify),
+            "auto" | "update" | "autoupdate" => Some(Self::Auto),
+            _ => None,
+        }
+    }
+}
+
 /// Operator toggles for collector functions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeatureFlags {
-    pub blocksample: bool,
-    pub peerevents: bool,
-    /// Node process stats (version + RSS); not implemented yet when enabled.
-    pub nodestats: bool,
-    /// Host resource stats (CPU/mem/disk); not implemented yet when enabled.
-    pub hoststats: bool,
-    /// TCP traceroute enrichment on peerevents; requires peerevents.
+    pub block_sample: bool,
+    pub peer_events: bool,
+    /// Node process stats (version + RSS).
+    pub node_stats: bool,
+    /// Host resource stats (CPU/mem/disk).
+    pub host_stats: bool,
+    /// TCP traceroute enrichment on peer_events; requires peer_events.
     pub peer_traceroute: bool,
 }
 
 impl Default for FeatureFlags {
     fn default() -> Self {
         Self {
-            blocksample: true,
-            peerevents: true,
-            nodestats: false,
-            hoststats: false,
+            block_sample: true,
+            peer_events: true,
+            node_stats: false,
+            host_stats: false,
             peer_traceroute: false,
         }
     }
@@ -104,7 +135,7 @@ pub struct AppSettings {
     pub node_name: String,
     /// Journal source unit when `tracer_log_file` is unset.
     pub node_unit_name: String,
-    /// Cardano/Amaru node systemd unit (discovery + openblockperf After=/PartOf=).
+    /// Node systemd unit (discovery + openblockperf After=/PartOf=).
     pub node_systemd_unit: String,
     /// Content filter for logfile mode. Empty = accept all lines.
     pub logfile_host_filter: String,
@@ -115,9 +146,11 @@ pub struct AppSettings {
     pub sync_check_interval: u64,
     pub sync_check_enabled: bool,
     pub sync_check_threshold: f64,
+    /// Fallback local endpoint identity for peer/block_sample payloads (not a node connect target).
     pub local_addr: String,
     pub local_port: u16,
-    pub obfuscate_ips: Vec<String>,
+    /// Addresses rewritten to 0.0.0.0 / :: before submit (typically internal/private).
+    pub obfuscate_internal_ips: Vec<String>,
     pub network: Network,
     pub local_metrics_enabled: bool,
     pub local_metrics_host: String,
@@ -128,10 +161,12 @@ pub struct AppSettings {
     /// Rust log level: error|warn|info|debug|trace. Final override after RUST_LOG.
     pub log_level: String,
     pub features: FeatureFlags,
-    /// Interval for nodestats/hoststats log (and future submit). Default 3600.
+    /// Interval for node_stats/host_stats log and submit. Default 3600.
     pub stats_interval_secs: u64,
-    /// Filesystem path for hoststats disk usage (default `/`).
+    /// Filesystem path for host_stats disk usage (default `/`).
     pub stats_disk_path: String,
+    /// GitHub Releases check policy: off | notify | auto.
+    pub check_updates: CheckUpdates,
 }
 
 impl Default for AppSettings {
@@ -164,7 +199,7 @@ impl Default for AppSettings {
             sync_check_threshold: 99.9,
             local_addr: "0.0.0.0".into(),
             local_port: 3001,
-            obfuscate_ips: vec![],
+            obfuscate_internal_ips: vec![],
             network: Network::Mainnet,
             local_metrics_enabled: false,
             local_metrics_host: "127.0.0.1".into(),
@@ -174,6 +209,7 @@ impl Default for AppSettings {
             features: FeatureFlags::default(),
             stats_interval_secs: crate::sysstats::DEFAULT_STATS_INTERVAL_SECS,
             stats_disk_path: "/".into(),
+            check_updates: CheckUpdates::default(),
         }
     }
 }
@@ -204,8 +240,8 @@ impl AppSettings {
             bail!("local_port must be 1..=65535");
         }
         normalize_log_level(&self.log_level).map(|_| ())?;
-        if self.features.peer_traceroute && !self.features.peerevents {
-            bail!("features.peer_traceroute requires features.peerevents");
+        if self.features.peer_traceroute && !self.features.peer_events {
+            bail!("features.peer_traceroute requires features.peer_events");
         }
         if self.stats_interval_secs == 0 {
             bail!("stats_interval_secs must be >= 1");
@@ -316,13 +352,22 @@ fn apply_env_extras(settings: &mut AppSettings) -> Result<()> {
             settings.api_srv = v;
         }
     }
-    if let Ok(v) = std::env::var("OPENBLOCKPERF_OBFUSCATE_IPS") {
+    if let Ok(v) = std::env::var("OPENBLOCKPERF_OBFUSCATE_INTERNAL_IPS")
+        .or_else(|_| std::env::var("OPENBLOCKPERF_OBFUSCATE_IPS"))
+    {
         // Comma-separated allowlist.
-        settings.obfuscate_ips = v
+        settings.obfuscate_internal_ips = v
             .split(',')
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
+    }
+    if let Ok(v) = std::env::var("OPENBLOCKPERF_CHECK_UPDATES") {
+        if !v.is_empty() {
+            settings.check_updates = CheckUpdates::parse(&v).ok_or_else(|| {
+                anyhow!("OPENBLOCKPERF_CHECK_UPDATES must be off|notify|auto, got {v:?}")
+            })?;
+        }
     }
     Ok(())
 }
@@ -471,8 +516,16 @@ fn merge_config_value(settings: &mut AppSettings, value: &serde_json::Value) -> 
         }
         settings.local_port = n as u16;
     }
-    if let Some(v) = obj.get("obfuscate_ips") {
-        settings.obfuscate_ips = require_string_list(v, "obfuscate_ips")?;
+    if let Some(v) = obj
+        .get("obfuscate_internal_ips")
+        .or_else(|| obj.get("obfuscate_ips"))
+    {
+        settings.obfuscate_internal_ips = require_string_list(v, "obfuscate_internal_ips")?;
+    }
+    if let Some(v) = obj.get("check_updates") {
+        let raw = require_string(v, "check_updates")?;
+        settings.check_updates = CheckUpdates::parse(&raw)
+            .ok_or_else(|| anyhow!("check_updates must be off|notify|auto, got {raw:?}"))?;
     }
     if let Some(v) = obj.get("api_request_timeout_ms") {
         settings.api_request_timeout_ms = require_u64(v, "api_request_timeout_ms")?;
@@ -552,17 +605,18 @@ fn merge_features(flags: &mut FeatureFlags, value: &serde_json::Value) -> Result
     let obj = value
         .as_object()
         .ok_or_else(|| anyhow!("features must be an object"))?;
-    if let Some(v) = obj.get("blocksample") {
-        flags.blocksample = require_bool(v, "features.blocksample")?;
+    // Prefer underscore names; accept legacy keys for older configs.
+    if let Some(v) = obj.get("block_sample").or_else(|| obj.get("blocksample")) {
+        flags.block_sample = require_bool(v, "features.block_sample")?;
     }
-    if let Some(v) = obj.get("peerevents") {
-        flags.peerevents = require_bool(v, "features.peerevents")?;
+    if let Some(v) = obj.get("peer_events").or_else(|| obj.get("peerevents")) {
+        flags.peer_events = require_bool(v, "features.peer_events")?;
     }
-    if let Some(v) = obj.get("nodestats") {
-        flags.nodestats = require_bool(v, "features.nodestats")?;
+    if let Some(v) = obj.get("node_stats").or_else(|| obj.get("nodestats")) {
+        flags.node_stats = require_bool(v, "features.node_stats")?;
     }
-    if let Some(v) = obj.get("hoststats") {
-        flags.hoststats = require_bool(v, "features.hoststats")?;
+    if let Some(v) = obj.get("host_stats").or_else(|| obj.get("hoststats")) {
+        flags.host_stats = require_bool(v, "features.host_stats")?;
     }
     if let Some(v) = obj.get("peer_traceroute").or_else(|| obj.get("traceroute")) {
         flags.peer_traceroute = require_bool(v, "features.peer_traceroute")?;
@@ -664,6 +718,8 @@ mod tests {
             "OPENBLOCKPERF_NODE_NAME",
             "OPENBLOCKPERF_API_SRV",
             "OPENBLOCKPERF_OBFUSCATE_IPS",
+            "OPENBLOCKPERF_OBFUSCATE_INTERNAL_IPS",
+            "OPENBLOCKPERF_CHECK_UPDATES",
         ] {
             std::env::remove_var(k);
         }
@@ -682,7 +738,7 @@ mod tests {
               "network": "preprod",
               "api_key": "from-file",
               "local_port": 4001,
-              "obfuscate_ips": [],
+              "obfuscate_internal_ips": [],
               "sync_check_enabled": false,
               "node_kind": "amaru",
               "local_metrics_enabled": true,
@@ -708,7 +764,7 @@ mod tests {
         assert_eq!(settings.node_kind, "amaru");
         assert!(settings.local_metrics_enabled);
         assert!(settings.tracer_log_file.is_none());
-        assert!(settings.obfuscate_ips.is_empty());
+        assert!(settings.obfuscate_internal_ips.is_empty());
     }
 
     #[test]
@@ -723,7 +779,11 @@ mod tests {
         let settings = load_settings(Some(&path), CliOverrides::default()).unwrap();
         assert_eq!(settings.network, Network::Preview);
         assert_eq!(settings.local_port, 3000);
-        assert_eq!(settings.obfuscate_ips, vec!["10.0.0.1".to_string()]);
+        // Legacy key obfuscate_ips still loads into obfuscate_internal_ips.
+        assert_eq!(
+            settings.obfuscate_internal_ips,
+            vec!["10.0.0.1".to_string()]
+        );
     }
 
     #[test]
@@ -746,7 +806,7 @@ mod tests {
         assert!(settings.sync_check_enabled);
         assert_eq!(settings.node_kind, "auto"); // absent in Haskell template
         assert!(settings.tracer_log_file.is_none());
-        assert!(settings.obfuscate_ips.is_empty());
+        assert!(settings.obfuscate_internal_ips.is_empty());
         assert!(!settings.peer_traceroute_enabled);
         assert_eq!(settings.peer_count_stats_interval, 5);
         assert!(!settings.local_metrics_enabled);
@@ -785,8 +845,8 @@ mod tests {
         assert!(settings.logfile_host_filter.is_empty());
         assert_eq!(settings.peer_count_stats_interval, 5);
         assert_eq!(settings.log_level, "warn");
-        assert!(settings.features.blocksample);
-        assert!(!settings.features.peerevents);
+        assert!(settings.features.block_sample);
+        assert!(!settings.features.peer_events);
         assert_eq!(settings.ekg_url, "http://127.0.0.1:8889/metrics");
     }
 
@@ -805,9 +865,43 @@ mod tests {
         .unwrap();
         let settings = load_settings(Some(&path), CliOverrides::default()).unwrap();
         assert_eq!(settings.log_level, "warn");
-        assert!(!settings.features.peerevents);
-        assert!(settings.features.nodestats);
-        assert!(settings.features.blocksample);
+        assert!(!settings.features.peer_events);
+        assert!(settings.features.node_stats);
+        assert!(settings.features.block_sample);
+    }
+
+    #[test]
+    fn underscore_feature_keys_and_check_updates_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("feat2.json");
+        std::fs::write(
+            &path,
+            r#"{
+              "check_updates": "auto",
+              "features": {
+                "block_sample": true,
+                "peer_events": false,
+                "node_stats": true,
+                "host_stats": true
+              },
+              "local_port": 3001
+            }"#,
+        )
+        .unwrap();
+        let settings = load_settings(Some(&path), CliOverrides::default()).unwrap();
+        assert_eq!(settings.check_updates, CheckUpdates::Auto);
+        assert!(settings.features.block_sample);
+        assert!(!settings.features.peer_events);
+        assert!(settings.features.node_stats);
+        assert!(settings.features.host_stats);
+    }
+
+    #[test]
+    fn check_updates_parse() {
+        assert_eq!(CheckUpdates::parse("notify"), Some(CheckUpdates::Notify));
+        assert_eq!(CheckUpdates::parse("off"), Some(CheckUpdates::Off));
+        assert_eq!(CheckUpdates::parse("auto"), Some(CheckUpdates::Auto));
+        assert!(CheckUpdates::parse("nope").is_none());
     }
 
     #[test]

@@ -98,7 +98,7 @@ mod tests {
         let server = mock_edge().await;
         let base = format!("{}/mainnet/api/v0/", server.uri());
         let mut settings = settings_for(&base);
-        settings.obfuscate_ips = vec!["203.0.113.99".into()];
+        settings.obfuscate_internal_ips = vec!["203.0.113.99".into()];
 
         let mut api = ApiClient::new(settings.clone(), true).await.unwrap();
         api.submit_clientinfo("10.1.2", CLIENT_VERSION)

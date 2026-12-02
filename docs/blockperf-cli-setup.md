@@ -19,9 +19,13 @@ installer is only the first-touch bootstrap: obtain and verify a binary
 
 | Field | Role |
 |-------|------|
-| `node_systemd_unit` | Cardano/Amaru node unit (`After=` / `PartOf=` + discovery) |
+| `node_systemd_unit` | Selected node unit (`After=` / `PartOf=` + discovery); prompt is kind-specific after `node_kind` |
 | `node_unit_name` | Journal source unit when `tracer_log_file` is unset |
 | `logfile_host_filter` | File-mode content filter (empty = accept all) |
+| `local_addr` / `local_port` | Fallback local endpoint identity for peer / block_sample payloads (not a connect target to the node) |
+| `obfuscate_internal_ips` | Extra addresses rewritten before submit (legacy key `obfuscate_ips` still loads) |
+| `check_updates` | `off` \| `notify` (default) \| `auto` (attempt `blockperf update --yes` on newer stable) |
+| `features.*` | Underscore names: `block_sample`, `peer_events`, `node_stats`, `host_stats`, `peer_traceroute` (legacy compact names still load) |
 
 Legacy file-mode configs that stored the host in `node_unit_name` migrate on
 load into `logfile_host_filter`.
@@ -42,6 +46,15 @@ Reports: source access, log format, detected node, peer/block signal counts,
 whether a complete sample was observed, and node-logging readiness.
 Distinguishes **config error** vs **insufficient evidence** in a quiet window.
 
+When startup markers are missing (common if the node was not restarted
+recently), interactive doctor offers:
+
+1. Restart the node unit, wait, and re-scan for startup + first block samples
+2. Skip startup/version check; verify live block samples (and Haskell metrics)
+3. Abort and keep the current findings
+
+Unattended / non-TTY paths keep findings only (no restart prompt).
+
 ## init
 
 Interactive wizard (default when bootstrap finishes without `--yes`):
@@ -50,9 +63,11 @@ Interactive wizard (default when bootstrap finishes without `--yes`):
 sudo blockperf init
 ```
 
-Prompts for node kind, node systemd unit (with discovery), journal vs
-logfile, network, and node name; runs doctor; prints the planned unit
-(including `PartOf=` on the node); then applies config + systemd.
+Prompts for node kind, kind-specific node systemd unit (with discovery),
+journal vs logfile, network, node name, then each feature with a short
+explainer (default Yes / opt-out), plus `check_updates`; runs doctor; prints
+the planned unit (including `PartOf=` on the node); then applies config +
+systemd.
 
 Unattended:
 

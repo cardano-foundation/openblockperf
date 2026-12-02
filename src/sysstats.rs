@@ -363,7 +363,7 @@ pub async fn collect_and_log(
 ) -> (Option<NodeStatsSnapshot>, Option<HostStatsSnapshot>) {
     let mut node = None;
     let mut host = None;
-    if settings.features.nodestats {
+    if settings.features.node_stats {
         match collect_node_stats(settings).await {
             Ok(mut snap) => {
                 if let Some(ctx) = startup {
@@ -375,7 +375,7 @@ pub async fn collect_and_log(
             Err(e) => warn!(error = %e, "nodestats collect failed"),
         }
     }
-    if settings.features.hoststats {
+    if settings.features.host_stats {
         let disk = PathBuf::from(if settings.stats_disk_path.trim().is_empty() {
             "/"
         } else {

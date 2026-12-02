@@ -200,11 +200,6 @@ async fn main() -> Result<()> {
         _ => {}
     }
 
-    // Best-effort update banner on interactive CLI commands (not on `run`).
-    if !matches!(cli.command, Commands::Run { .. } | Commands::Version) {
-        print_cli_update_banner().await;
-    }
-
     let (node_unit_name, tracer_log_file, node_kind, logfile_host_filter, node_systemd_unit) =
         match &cli.command {
             Commands::Run {
@@ -261,6 +256,14 @@ async fn main() -> Result<()> {
         .with_env_filter(env_filter_for_settings(&settings.log_level)?)
         .try_init();
 
+    // Best-effort update banner on interactive CLI commands (not on `run`),
+    // gated by check_updates (default notify).
+    if !matches!(cli.command, Commands::Run { .. } | Commands::Version)
+        && settings.check_updates != openblockperf::config::CheckUpdates::Off
+    {
+        print_cli_update_banner().await;
+    }
+
     match cli.command {
         Commands::Version | Commands::Update { .. } => unreachable!(),
         Commands::Run { .. } => {
@@ -285,6 +288,7 @@ async fn main() -> Result<()> {
                     max_lines,
                     follow_secs: follow,
                     force_file: None,
+                    interactive: true,
                 },
             )
             .await?;

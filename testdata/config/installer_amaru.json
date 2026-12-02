@@ -1,5 +1,5 @@
 {
-  "_comment": "Golden shape matching blockperf-install-amaru.sh write_config_file defaults",
+  "_comment": "Golden shape matching blockperf init config defaults (amaru)",
   "api_key": "test-api-key",
   "api_url": null,
   "api_srv": "_obpf._tcp.network.cardano.org",
@@ -16,7 +16,8 @@
   "tracer_log_file": null,
   "local_addr": "0.0.0.0",
   "local_port": 3000,
-  "obfuscate_ips": [],
+  "obfuscate_internal_ips": [],
+  "check_updates": "notify",
   "ekg_url": "http://127.0.0.1:8889/metrics",
   "sync_check_enabled": false,
   "sync_check_interval": 15,
@@ -33,10 +34,10 @@
   "local_metrics_port": 14041,
   "client_edge_poll_interval_secs": 300,
   "features": {
-    "blocksample": true,
-    "peerevents": false,
-    "nodestats": false,
-    "hoststats": false,
+    "block_sample": true,
+    "peer_events": false,
+    "node_stats": false,
+    "host_stats": false,
     "peer_traceroute": false
   }
 }

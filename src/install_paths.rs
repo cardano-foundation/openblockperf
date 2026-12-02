@@ -223,12 +223,13 @@ pub fn redact_settings_json(settings: &crate::config::AppSettings) -> serde_json
         "local_port": settings.local_port,
         "ekg_url": settings.ekg_url,
         "sync_check_enabled": settings.sync_check_enabled,
-        "obfuscate_ips": settings.obfuscate_ips,
+        "obfuscate_internal_ips": settings.obfuscate_internal_ips,
+        "check_updates": settings.check_updates.as_str(),
         "features": {
-            "blocksample": settings.features.blocksample,
-            "peerevents": settings.features.peerevents,
-            "nodestats": settings.features.nodestats,
-            "hoststats": settings.features.hoststats,
+            "block_sample": settings.features.block_sample,
+            "peer_events": settings.features.peer_events,
+            "node_stats": settings.features.node_stats,
+            "host_stats": settings.features.host_stats,
             "peer_traceroute": settings.features.peer_traceroute,
         },
     })
