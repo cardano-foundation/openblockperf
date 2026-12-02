@@ -271,6 +271,13 @@ async fn send_clientinfo_task(
         }
     }
 
+    if !crate::config::has_api_key(&settings) {
+        warn!(
+            "api_key is missing or empty; clientinfo will get HTTP 401 until you run \
+             `blockperf register-ip` or `blockperf register-calidus` and restart"
+        );
+    }
+
     let mut delay = Duration::from_secs(10);
     let max_delay = Duration::from_secs(60);
     loop {

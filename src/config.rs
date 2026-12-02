@@ -363,6 +363,7 @@ pub fn load_settings(config_path: Option<&Path>, overrides: CliOverrides) -> Res
     }
     apply_env_extras(&mut settings)?;
     apply_overrides(&mut settings, overrides)?;
+    normalize_api_key(&mut settings);
     settings.validate()?;
     Ok(settings)
 }
@@ -448,7 +449,8 @@ fn apply_overrides(settings: &mut AppSettings, o: CliOverrides) -> Result<()> {
     if let Some(url) = o.api_url {
         settings.api_url = Some(url);
     }
-    if let Some(key) = o.api_key {
+    // Empty CLI/env must not wipe a real key loaded from config (`Some("")` is not a key).
+    if let Some(key) = o.api_key.filter(|k| !k.trim().is_empty()) {
         settings.api_key = Some(key);
     }
     if let Some(u) = o.node_unit_name {
@@ -706,9 +708,28 @@ fn looks_like_systemd_unit(name: &str) -> bool {
 fn optional_string(v: &serde_json::Value, field: &str) -> Result<Option<String>> {
     match v {
         serde_json::Value::Null => Ok(None),
-        serde_json::Value::String(s) if s.is_empty() => Ok(None),
+        serde_json::Value::String(s) if s.trim().is_empty() => Ok(None),
         serde_json::Value::String(s) => Ok(Some(s.clone())),
         _ => bail!("{field} must be a string or null"),
+    }
+}
+
+/// True when `api_key` is present and non-blank.
+pub fn has_api_key(settings: &AppSettings) -> bool {
+    settings
+        .api_key
+        .as_ref()
+        .is_some_and(|k| !k.trim().is_empty())
+}
+
+/// Collapse blank `api_key` to `None` (config/CLI/env can leave `Some("")`).
+pub fn normalize_api_key(settings: &mut AppSettings) {
+    if settings
+        .api_key
+        .as_ref()
+        .is_some_and(|k| k.trim().is_empty())
+    {
+        settings.api_key = None;
     }
 }
 
@@ -819,6 +840,18 @@ mod tests {
         assert!(settings.local_metrics_enabled);
         assert!(settings.tracer_log_file.is_none());
         assert!(settings.obfuscate_internal_ips.is_empty());
+
+        let kept = load_settings(
+            Some(&path),
+            CliOverrides {
+                api_key: Some("".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(kept.api_key.as_deref(), Some("from-file"));
+        assert!(has_api_key(&kept));
+        clear_test_env();
     }
 
     #[test]

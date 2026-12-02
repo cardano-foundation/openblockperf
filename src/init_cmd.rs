@@ -147,17 +147,26 @@ pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()
     fs::create_dir_all(&layout.install_dir)?;
     fs::create_dir_all(&layout.bin_dir)?;
 
-    // Preserve API key if new settings omit it but old config had one.
-    if settings.api_key.is_none() && layout.config_file.is_file() {
+    crate::config::normalize_api_key(&mut settings);
+
+    // Preserve API key if new settings omit it but old config had a non-empty one.
+    if !crate::config::has_api_key(&settings) && layout.config_file.is_file() {
         let mut prev = AppSettings::default();
         let _ = crate::config::apply_config_file(&mut prev, &layout.config_file);
-        if prev.api_key.is_some() {
+        crate::config::normalize_api_key(&mut prev);
+        if crate::config::has_api_key(&prev) {
             settings.api_key = prev.api_key;
         }
     }
 
-    if let Some(key) = &opts.api_key {
-        settings.api_key = Some(key.clone());
+    // Empty --api-key / OPENBLOCKPERF_API_KEY must not wipe a preserved key.
+    if let Some(key) = opts
+        .api_key
+        .as_ref()
+        .map(|k| k.trim())
+        .filter(|k| !k.is_empty())
+    {
+        settings.api_key = Some(key.to_string());
     }
 
     let config_body = render_config_json(&settings)?;
@@ -235,30 +244,35 @@ pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()
     maybe_install_shell_completion(&layout.bin_path, opts.yes)?;
 
     println!();
-    println!("### Registration (next step) ###");
+    println!("### Registration options (next step) ###");
+    println!("A) IP registration");
+    println!("`blockperf register-ip`");
     println!(
-        "IP registration (`blockperf register-ip`) is the easy path: no pool keys required. \
-         It binds an API key to this relay's public IP(s). Observed data for that key is \
-         available only for this IP-registered relay."
+        "is the easy path: no pool keys required. It binds an API key to this relay's \
+         public IP(s). Observed data for that key is available only for this IP-registered relay."
     );
+    println!();
+    println!("B) Calidus registration");
+    println!("`blockperf register-calidus --pool-id … --calidus-skey …`");
     println!(
-        "Calidus registration (`blockperf register-calidus --pool-id … --calidus-skey …`) \
-         signs a challenge with your pool's Calidus key. That API key can group observations \
+        "signs a challenge with your pool's Calidus key. That API key can group observations \
          and insights across the pool and its relays."
     );
+    println!();
     println!(
         "After you have an api_key, `blockperf web-access-token` requests a one-time token for \
-         SPO-scoped web insights at https://network.cardano.org/<network>/manage (token is \
-         printed once and not stored in config)."
+         SPO-scoped web insights at https://network.cardano.org/{}/manage \
+         (token is printed once and not stored in config).",
+        settings.network.as_str()
     );
-    if settings.api_key.is_none() {
+    if crate::config::has_api_key(&settings) {
+        println!("api_key already present; re-run register-ip / register-calidus only to renew.");
+    } else {
         println!(
-            "No api_key in config yet. Recommended next: `blockperf register-ip` \
+            "No api_key in config yet. Recommended next: A) `blockperf register-ip` \
              (node_name / X-Hostname must be {:?}).",
             settings.node_name
         );
-    } else {
-        println!("api_key already present; re-run register-ip / register-calidus only to renew.");
     }
     Ok(())
 }
@@ -889,7 +903,11 @@ fn print_node_logging_status(
 fn render_config_json(settings: &AppSettings) -> Result<String> {
     let features = &settings.features;
     let v = serde_json::json!({
-        "api_key": settings.api_key,
+        "api_key": settings
+            .api_key
+            .as_ref()
+            .map(|k| k.trim())
+            .filter(|k| !k.is_empty()),
         "api_url": settings.api_url,
         "api_srv": settings.api_srv,
         "api_request_timeout_ms": settings.api_request_timeout_ms,

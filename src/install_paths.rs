@@ -210,7 +210,11 @@ pub fn redact_settings_json(settings: &crate::config::AppSettings) -> serde_json
     serde_json::json!({
         "network": settings.network.as_str(),
         "api_url": settings.api_url,
-        "api_key": settings.api_key.as_ref().map(|_| "***"),
+        "api_key": settings
+            .api_key
+            .as_ref()
+            .filter(|k| !k.trim().is_empty())
+            .map(|_| "***"),
         "api_srv": settings.api_srv,
         "log_level": settings.log_level,
         "node_name": settings.node_name,

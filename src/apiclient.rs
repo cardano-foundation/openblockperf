@@ -143,7 +143,13 @@ impl ApiClient {
 
     fn headers(&self) -> reqwest::header::HeaderMap {
         let mut headers = reqwest::header::HeaderMap::new();
-        if let Some(key) = &self.settings.api_key {
+        if let Some(key) = self
+            .settings
+            .api_key
+            .as_ref()
+            .map(|k| k.trim())
+            .filter(|k| !k.is_empty())
+        {
             headers.insert("X-Api-Key", key.parse().unwrap());
         }
         headers.insert(
@@ -186,7 +192,7 @@ impl ApiClient {
                         continue;
                     }
                     let text = resp.text().await.unwrap_or_default();
-                    return Err(anyhow!("HTTP {status}: {text}"));
+                    return Err(anyhow!("{}", format_http_error(status, &text)));
                 }
                 Err(e) => {
                     debug!(%url, error = %e, "transport error");
@@ -325,7 +331,8 @@ impl ApiClient {
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
             return Err(anyhow!(
-                "web-access-token HTTP {status}: {text} (sent X-Hostname={:?}, url={url})",
+                "web-access-token {}: sent X-Hostname={:?}, url={url}",
+                format_http_error(status, &text),
                 self.settings.node_name
             ));
         }
@@ -357,7 +364,8 @@ impl ApiClient {
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
             return Err(anyhow!(
-                "IP proof HTTP {status}: {text} (sent X-Hostname={:?}, family={family}, url={url})",
+                "IP proof {}: sent X-Hostname={:?}, family={family}, url={url}",
+                format_http_error(status, &text),
                 self.settings.node_name
             ));
         }
@@ -412,7 +420,8 @@ impl ApiClient {
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
             return Err(anyhow!(
-                "IP registration HTTP {status}: {text} (sent X-Hostname={:?}, force={force}, update_ip={update_ip}, url={url})",
+                "IP registration {}: sent X-Hostname={:?}, force={force}, update_ip={update_ip}, url={url}",
+                format_http_error(status, &text),
                 self.settings.node_name
             ));
         }
@@ -456,6 +465,28 @@ impl ApiClient {
     }
 }
 
+/// Format an HTTP error for logs without dumping HTML/nginx pages.
+fn format_http_error(status: reqwest::StatusCode, body: &str) -> String {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return format!("HTTP {status}");
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.starts_with('<') || lower.contains("<html") || lower.contains("<!doctype") {
+        return format!("HTTP {status}");
+    }
+    const MAX: usize = 200;
+    if trimmed.len() > MAX {
+        let mut end = MAX;
+        while end > 0 && !trimmed.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("HTTP {status}: {}…", &trimmed[..end])
+    } else {
+        format!("HTTP {status}: {trimmed}")
+    }
+}
+
 // Keep enums referenced for serde stability / future payload builders.
 #[allow(dead_code)]
 fn _touch_enums() {
@@ -472,6 +503,23 @@ mod tests {
     use crate::peer::{EventRole, PeerDirection, PeerState};
     use crate::peer_tracker::{Peer, PeerReport};
     use chrono::Utc;
+
+    #[test]
+    fn format_http_error_strips_html() {
+        let html = "<html>\n<head><title>401 Authorization Required</title></head>\n<body>\n<center><h1>401 Authorization Required</h1></center>\n</body>\n</html>";
+        assert_eq!(
+            format_http_error(reqwest::StatusCode::UNAUTHORIZED, html),
+            "HTTP 401 Unauthorized"
+        );
+        assert_eq!(
+            format_http_error(reqwest::StatusCode::BAD_REQUEST, r#"{"error":"bad hostname"}"#),
+            "HTTP 400 Bad Request: {\"error\":\"bad hostname\"}"
+        );
+        assert_eq!(
+            format_http_error(reqwest::StatusCode::FORBIDDEN, ""),
+            "HTTP 403 Forbidden"
+        );
+    }
 
     #[test]
     fn api_fixture_shapes() {
