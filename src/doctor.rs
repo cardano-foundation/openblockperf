@@ -85,15 +85,16 @@ impl DoctorReport {
             if self.complete_sample { "yes" } else { "no" }
         );
         if let Some(s) = &self.startup {
-            if s.version.is_some() || !s.listen_addrs.is_empty() || s.amaru_trace_ok {
-                println!(
-                    "  startup: version={} network={:?} listen={:?} amaru_trace_ok={} haskell_startup={}",
-                    s.version.as_deref().unwrap_or("-"),
-                    s.network,
-                    s.listen_addrs,
-                    s.amaru_trace_ok,
-                    s.haskell_startup_seen
-                );
+            println!(
+                "  startup: version={} network={:?} listen={:?} amaru_trace_ok={} haskell_startup={}",
+                s.version.as_deref().unwrap_or("-"),
+                s.network,
+                s.listen_addrs,
+                s.amaru_trace_ok,
+                s.haskell_startup_seen
+            );
+            if let Some(trace) = &s.amaru_trace_filter {
+                println!("  amaru_trace_filter: {trace}");
             }
         }
         if self.findings.is_empty() {

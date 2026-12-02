@@ -16,7 +16,8 @@ pub const AMARU_TRACE_RECOMMENDED: &str = "error,amaru=info,amaru::openblockperf
 
 /// Suggested Amaru env for SPO setup.
 pub const AMARU_LOG_JSON_HINT: &str = "AMARU_LOG_JSON=true";
-pub const AMARU_TRACE_HINT: &str = concat!("AMARU_TRACE=", AMARU_TRACE_RECOMMENDED);
+// Keep in sync with AMARU_TRACE_RECOMMENDED (concat! cannot take other consts).
+pub const AMARU_TRACE_HINT: &str = "AMARU_TRACE=error,amaru=info,amaru::openblockperf=debug";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvidenceKind {

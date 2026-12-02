@@ -88,6 +88,7 @@ pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()
     let mut logging_readiness = None;
     if !opts.skip_doctor {
         println!();
+        println!("### Doctor (journal / log diagnostics) ###");
         println!("running doctor against the planned log source...");
         let report = run_doctor(
             &settings,
@@ -122,18 +123,9 @@ pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()
     println!("planned systemd unit ({DEFAULT_SERVICE_NAME}):");
     println!("{unit_body}");
 
-    if opts.apply_node_logging {
-        println!(
-            "node logging changes: operator approved apply \
-             (AMARU_LOG_JSON / AMARU_TRACE / TraceOptions). \
-             init does not rewrite node unit files automatically; print suggestions only."
-        );
-    } else {
-        println!(
-            "node logging: left unchanged (pass --apply-node-logging after reviewing suggestions)."
-        );
-    }
-    print_logging_suggestions(&settings, logging_readiness.as_ref());
+    println!();
+    println!("### Node logging (Amaru / Haskell) ###");
+    print_node_logging_status(&settings, logging_readiness.as_ref(), opts.apply_node_logging);
 
     if opts.dry_run {
         println!("dry-run: no files written");
@@ -141,8 +133,9 @@ pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()
     }
     if !opts.yes
         && !confirm_yn(
-            "Apply these changes",
-            "Write config.json, install the systemd unit, and enable/restart openblockperf.service.",
+            "Apply openblockperf changes",
+            "Write openblockperf config.json, install openblockperf.service, and enable/restart it. \
+             Does not modify Amaru/Haskell node units or AMARU_TRACE.",
             "none (one-time setup)",
             true,
             "Apply?",
@@ -818,35 +811,78 @@ pub fn discover_node_units(kind: &str) -> Vec<String> {
     seen
 }
 
-fn print_logging_suggestions(
+fn print_node_logging_status(
     settings: &AppSettings,
     readiness: Option<&crate::node_logging::LoggingReadiness>,
+    apply_node_logging: bool,
 ) {
-    let owned;
-    let r = match readiness {
-        Some(r) => r,
-        None => {
-            owned = crate::node_logging::LoggingReadiness {
-                findings: vec![],
-                startup: crate::node_logging::StartupContext {
-                    node_kind: settings.node_kind.clone(),
-                    ..Default::default()
-                },
-                has_config_error: false,
-            };
-            &owned
-        }
+    let Some(r) = readiness else {
+        println!(
+            "  doctor was skipped; node env not assessed. \
+             Run `blockperf doctor` after init if unsure about AMARU_TRACE / TraceOptions."
+        );
+        return;
     };
-    for line in r.suggestions(settings) {
-        println!("  suggested: {line}");
-    }
-    for f in &r.findings {
-        if f.kind == EvidenceKind::ConfigError {
-            println!("  finding: [{:?}] {}: {}", f.kind, f.topic, f.detail);
-            if let Some(a) = &f.next_action {
-                println!("    next: {a}");
+
+    let config_findings: Vec<_> = r
+        .findings
+        .iter()
+        .filter(|f| f.kind == EvidenceKind::ConfigError)
+        .collect();
+    let other_findings: Vec<_> = r
+        .findings
+        .iter()
+        .filter(|f| f.kind != EvidenceKind::ConfigError && f.kind != EvidenceKind::Ok)
+        .collect();
+
+    if config_findings.is_empty() && !r.has_config_error {
+        println!(
+            "  status: OK (doctor saw usable node logging; init will not change the node unit)."
+        );
+        if settings.node_kind == "amaru" || r.startup.node_kind == "amaru" {
+            println!(
+                "  amaru_trace_ok={} filter={:?}",
+                r.startup.amaru_trace_ok, r.startup.amaru_trace_filter
+            );
+        }
+        if !other_findings.is_empty() {
+            println!("  notes (not blocking apply of openblockperf):");
+            for f in other_findings {
+                println!("    [{:?}] {}: {}", f.kind, f.topic, f.detail);
+                if let Some(a) = &f.next_action {
+                    println!("      next: {a}");
+                }
             }
         }
+        if apply_node_logging {
+            println!(
+                "  (--apply-node-logging was set, but logging already looks OK; \
+                 init still does not rewrite node unit files.)"
+            );
+        }
+        return;
+    }
+
+    println!("  status: needs attention on the Cardano node (not openblockperf.service).");
+    if apply_node_logging {
+        println!(
+            "  --apply-node-logging: init prints the recommended env only; \
+             it does not rewrite Amaru/Haskell unit files automatically."
+        );
+    } else {
+        println!(
+            "  Fix the node env manually (or re-run with --apply-node-logging for the same hints), \
+             then restart the node and re-run doctor/init."
+        );
+    }
+    for f in config_findings {
+        println!("  finding: [{:?}] {}: {}", f.kind, f.topic, f.detail);
+        if let Some(a) = &f.next_action {
+            println!("    next: {a}");
+        }
+    }
+    for line in r.suggestions(settings) {
+        println!("  suggested: {line}");
     }
 }
 
