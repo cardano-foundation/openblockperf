@@ -5,14 +5,13 @@ propagation timings and peer sessions) and submits it to the OpenBlockPerf
 backend.
 
 **Production client:** Rust binary `blockperf` (this repository root).  
-Historical Python code lives under [`archive/python/`](archive/python/) only.
 
 Releases: https://github.com/cardano-foundation/openblockperf/releases  
 Versioning: [`docs/versioning.md`](docs/versioning.md) (`3.11.YYMMDD`, musl Linux).
 
-## Install (Linux relay)
+## Install
 
-Review, then run (asks for confirmation and sudo when needed):
+A guided wizard will prepare the blockperf client on your Linux Relay node.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/cardano-foundation/openblockperf/main/blockperf-install.sh -o blockperf-install.sh
@@ -28,7 +27,7 @@ What happens:
 3. Register an API key when prompted by docs / next steps:
    `blockperf register-ip` or `blockperf register-calidus`.
 
-Pinned release:
+Pinned **stable** release (does not follow `/releases/latest`):
 
 ```bash
 RELEASE_VERSION=3.11.261202 bash blockperf-install.sh --yes \
@@ -37,7 +36,17 @@ RELEASE_VERSION=3.11.261202 bash blockperf-install.sh --yes \
   --node-unit-name cardano-tracer.service
 ```
 
-Amaru: add `--node-kind amaru` (or use `blockperf-install-amaru.sh`).
+Default bootstrap only installs the latest **stable** release. GitHub
+prereleases (`…-beta`) are skipped unless you opt in with `--allow-beta`
+and pin the tag:
+
+```bash
+RELEASE_VERSION=3.11.261202-beta bash blockperf-install.sh --allow-beta
+```
+
+Day-2: `sudo blockperf update --yes --allow-beta --version 3.11.261202-beta`.
+
+Amaru: add `--node-kind amaru`.
 
 Full guide: [`docs/blockperf-install.md`](docs/blockperf-install.md).  
 Haskell TraceOptions: [`docs/blockperf-traceoptions.md`](docs/blockperf-traceoptions.md).  
