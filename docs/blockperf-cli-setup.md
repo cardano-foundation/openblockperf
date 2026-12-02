@@ -83,6 +83,21 @@ sudo blockperf init --dry-run --node-kind amaru
 
 Registration: run `blockperf register-ip` or `register-calidus` when needed.
 
+## web-access-token
+
+After registration, request a one-time token for the manage UI (SPO-scoped insights
+for pools/relays bound to this API key). The token is printed once and is **not**
+written to `config.json`. Issuing a new token invalidates any previous one for that
+API key.
+
+```bash
+blockperf web-access-token
+blockperf web-access-token --yes
+```
+
+Output includes `WEB_ACCESS_TOKEN=…` and
+`MANAGE_URL=https://network.cardano.org/<network>/manage` (network from config).
+
 ## update
 
 ```bash

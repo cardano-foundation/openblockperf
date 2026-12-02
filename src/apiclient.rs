@@ -112,6 +112,14 @@ pub struct SubmitSignedChallengeResponse {
     pub apikey: Option<String>,
 }
 
+/// One-time web UI access token (plaintext returned once; backend stores hash).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebAccessTokenResponse {
+    pub token: String,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+}
+
 pub struct ApiClient {
     settings: AppSettings,
     pool: EndpointPool,
@@ -282,6 +290,50 @@ impl ApiClient {
 
     pub async fn refresh_endpoints(&mut self) -> Result<()> {
         self.pool.refresh().await
+    }
+
+    /// Request a new web access token for the manage UI. Requires a configured api_key.
+    /// Issuing a new token invalidates any previous token for this API key (server-side).
+    pub async fn request_web_access_token(&mut self) -> Result<WebAccessTokenResponse> {
+        if self
+            .settings
+            .api_key
+            .as_ref()
+            .filter(|k| !k.is_empty())
+            .is_none()
+        {
+            return Err(anyhow!(
+                "web-access-token requires an api_key; run `blockperf register-ip` or \
+                 `blockperf register-calidus` first"
+            ));
+        }
+        crate::config::validate_node_name(&self.settings.node_name).map_err(|e| {
+            anyhow!("{e}; fix node_name in config (sent as X-Hostname) before web-access-token")
+        })?;
+
+        let endpoint = self.pool.ensure_ready().await?;
+        let base = endpoint.base_url.clone();
+        let url = format!("{base}registration/web-access-token");
+        let resp = self
+            .http
+            .post(&url)
+            .headers(self.headers())
+            .json(&serde_json::json!({}))
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(anyhow!(
+                "web-access-token HTTP {status}: {text} (sent X-Hostname={:?}, url={url})",
+                self.settings.node_name
+            ));
+        }
+        let body: WebAccessTokenResponse = resp.json().await?;
+        if body.token.trim().is_empty() {
+            return Err(anyhow!("web-access-token response missing token"));
+        }
+        Ok(body)
     }
 
     pub async fn request_ip_proof(&mut self, family: &str) -> Result<IpProofResponse> {

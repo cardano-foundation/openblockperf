@@ -78,6 +78,14 @@ mod tests {
             })))
             .mount(&server)
             .await;
+        Mock::given(method("POST"))
+            .and(path_regex(r".*/registration/web-access-token$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "token": "web-token-once",
+                "expires_at": "2099-01-01T00:00:00Z"
+            })))
+            .mount(&server)
+            .await;
         server
     }
 
@@ -251,6 +259,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(key, "calidus-key");
+    }
+
+    #[tokio::test]
+    async fn mock_web_access_token() {
+        let server = mock_edge().await;
+        let base = format!("{}/mainnet/api/v0/", server.uri());
+        let mut api = ApiClient::new(settings_for(&base), false).await.unwrap();
+        let resp = api.request_web_access_token().await.unwrap();
+        assert_eq!(resp.token, "web-token-once");
+        assert_eq!(resp.expires_at.as_deref(), Some("2099-01-01T00:00:00Z"));
     }
 
     #[tokio::test]

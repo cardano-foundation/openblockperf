@@ -253,6 +253,11 @@ pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()
          signs a challenge with your pool's Calidus key. That API key can group observations \
          and insights across the pool and its relays."
     );
+    println!(
+        "After you have an api_key, `blockperf web-access-token` requests a one-time token for \
+         SPO-scoped web insights at https://network.cardano.org/<network>/manage (token is \
+         printed once and not stored in config)."
+    );
     if settings.api_key.is_none() {
         println!(
             "No api_key in config yet. Recommended next: `blockperf register-ip` \

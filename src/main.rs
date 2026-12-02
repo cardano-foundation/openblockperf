@@ -144,6 +144,12 @@ enum Commands {
         #[arg(long)]
         update_ip: bool,
     },
+    /// Request a one-time web access token for the manage UI (prints once; not stored)
+    WebAccessToken {
+        /// Skip the confirmation prompt
+        #[arg(long)]
+        yes: bool,
+    },
     /// Generate shell tab-completion script (bash/zsh/fish)
     Completions {
         #[arg(value_enum)]
@@ -441,6 +447,53 @@ async fn main() -> Result<()> {
             if let Some(ips) = response.ipaddress {
                 println!("IP: {ips}");
             }
+            Ok(())
+        }
+        Commands::WebAccessToken { yes } => {
+            if settings
+                .api_key
+                .as_ref()
+                .filter(|k| !k.is_empty())
+                .is_none()
+            {
+                bail!(
+                    "web-access-token requires an api_key. Run `blockperf register-ip` or \
+                     `blockperf register-calidus` first."
+                );
+            }
+            validate_node_name(&settings.node_name)?;
+            if !yes {
+                eprint!(
+                    "Request a new web access token? This invalidates any previous token \
+                     for this API key. [y/N]: "
+                );
+                use std::io::{self, Write};
+                io::stderr().flush().ok();
+                let mut line = String::new();
+                io::stdin().read_line(&mut line)?;
+                let ok = matches!(
+                    line.trim().to_ascii_lowercase().as_str(),
+                    "y" | "yes"
+                );
+                if !ok {
+                    bail!("Aborted.");
+                }
+            }
+            let network = settings.network.as_str().to_string();
+            let mut api = ApiClient::new(settings, false).await?;
+            if let Some(url) = api.selected_base_url() {
+                eprintln!("API URL: {url}");
+            }
+            let resp = api.request_web_access_token().await?;
+            println!("WEB_ACCESS_TOKEN={}", resp.token);
+            println!("MANAGE_URL=https://network.cardano.org/{network}/manage");
+            if let Some(exp) = resp.expires_at.as_ref().filter(|s| !s.is_empty()) {
+                println!("EXPIRES_AT={exp}");
+            }
+            eprintln!(
+                "This token is shown once and is not written to config. It grants SPO-scoped \
+                 web insights for pools/relays bound to this API key. Store it securely."
+            );
             Ok(())
         }
     }

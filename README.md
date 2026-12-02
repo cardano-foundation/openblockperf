@@ -58,6 +58,7 @@ Amaru logging: [`docs/amaru-log-parsing.md`](docs/amaru-log-parsing.md).
 blockperf doctor
 systemctl status openblockperf
 journalctl -fu openblockperf
+blockperf web-access-token       # one-time SPO manage-UI token (needs api_key)
 sudo blockperf update --check    # look for newer stable releases
 sudo blockperf update --yes      # apply latest stable
 ```
