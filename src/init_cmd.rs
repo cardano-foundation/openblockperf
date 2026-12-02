@@ -585,38 +585,37 @@ fn prompt_feature_flags(settings: &mut AppSettings) -> Result<()> {
         true,
     )?;
 
-    if settings.features.peer_events {
-        settings.features.peer_traceroute = confirm_feature(
-            "peer_traceroute",
-            "Enrich peer_events with TCP traceroute toward remotes when available. Requires peer_events.",
-            "low-moderate (extra probes)",
-            true,
-        )?;
-    } else {
-        settings.features.peer_traceroute = false;
-    }
-    settings.peer_traceroute_enabled = settings.features.peer_traceroute;
+    // peer_traceroute is not implemented yet; keep off until a future release.
+    // if settings.features.peer_events {
+    //     settings.features.peer_traceroute = confirm_feature(
+    //         "peer_traceroute",
+    //         "Enrich peer_events with TCP traceroute toward remotes when available. Requires peer_events.",
+    //         "low-moderate (extra probes)",
+    //         true,
+    //     )?;
+    // } else {
+    //     settings.features.peer_traceroute = false;
+    // }
+    settings.features.peer_traceroute = false;
+    settings.peer_traceroute_enabled = false;
 
-    if confirm_feature(
-        "obfuscate_internal_ips",
-        "Blockperf does mask every private/internal IP to 0.0.0.0. \
-         Add additional public IPs you want obfuscated as well.",
-        "none",
-        true,
-    )? {
-        let existing = settings.obfuscate_internal_ips.join(",");
-        let raw = prompt_line(
-            "Extra public IPs to obfuscate (comma-separated, empty = none yet)",
-            &existing,
-        )?;
-        settings.obfuscate_internal_ips = raw
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-    } else {
-        settings.obfuscate_internal_ips.clear();
-    }
+    println!();
+    println!("### obfuscate_internal_ips ###");
+    println!(
+        "Blockperf always masks every private/internal IP to 0.0.0.0. \
+         Optionally list extra public IPs you also want obfuscated."
+    );
+    println!("Resource impact: none");
+    let existing = settings.obfuscate_internal_ips.join(",");
+    let raw = prompt_line(
+        "Extra public IPs (comma-separated, empty = none)",
+        &existing,
+    )?;
+    settings.obfuscate_internal_ips = raw
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
 
     println!();
     println!("### check_updates ###");
