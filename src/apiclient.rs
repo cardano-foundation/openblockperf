@@ -7,6 +7,7 @@ use crate::events::PeerEventChangeType;
 use crate::ip_obfuscate::obfuscate_addr;
 use crate::peer::{CloseReason, EventRole, PeerDirection};
 use crate::peer_tracker::PeerReport;
+use crate::sysstats::{HostStatsSubmitBody, NodeStatsSubmitBody};
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -198,6 +199,16 @@ impl ApiClient {
         payload.block_remote_addr = obfuscate_addr(&payload.block_remote_addr, ips);
         payload.local_addr = obfuscate_addr(&payload.local_addr, ips);
         let _: serde_json::Value = self.post_json("submit/blocksample", &payload).await?;
+        Ok(())
+    }
+
+    pub async fn submit_nodestats(&mut self, body: &NodeStatsSubmitBody) -> Result<()> {
+        let _: serde_json::Value = self.post_json("submit/nodestats", body).await?;
+        Ok(())
+    }
+
+    pub async fn submit_hoststats(&mut self, body: &HostStatsSubmitBody) -> Result<()> {
+        let _: serde_json::Value = self.post_json("submit/hoststats", body).await?;
         Ok(())
     }
 

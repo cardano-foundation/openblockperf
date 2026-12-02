@@ -8,6 +8,8 @@ mod tests {
     use crate::config::AppSettings;
     use crate::ekg::EkgClient;
     use crate::load_testdata_json;
+    use crate::sysstats::{HostStatsSubmitBody, NodeStatsSubmitBody};
+    use chrono::{TimeZone, Utc};
     use std::sync::Arc;
     use std::time::Duration;
     use tokio_util::sync::CancellationToken;
@@ -29,6 +31,20 @@ mod tests {
         Mock::given(method("POST"))
             .and(path_regex(r".*/submit/peerevent$"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path_regex(r".*/submit/nodestats$"))
+            .respond_with(ResponseTemplate::new(202).set_body_json(serde_json::json!({
+                "status": "queued"
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path_regex(r".*/submit/hoststats$"))
+            .respond_with(ResponseTemplate::new(202).set_body_json(serde_json::json!({
+                "status": "queued"
+            })))
             .mount(&server)
             .await;
         Mock::given(method("POST"))
@@ -133,6 +149,78 @@ mod tests {
         assert_eq!(body["block_remote_addr"], "0.0.0.0");
         assert_eq!(body["local_addr"], "0.0.0.0");
         assert_eq!(body["header3_remote_addr"], "8.8.8.8");
+    }
+
+    #[tokio::test]
+    async fn mock_nodestats_and_hoststats_post() {
+        let server = mock_edge().await;
+        let base = format!("{}/mainnet/api/v0/", server.uri());
+        let mut settings = settings_for(&base);
+        settings.node_name = "cn011".into();
+
+        let mut api = ApiClient::new(settings, true).await.unwrap();
+        let at = Utc.with_ymd_and_hms(2026, 12, 2, 15, 44, 0).unwrap();
+        let node = NodeStatsSubmitBody {
+            at: at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            node_name: "cn011".into(),
+            network: "mainnet".into(),
+            node_kind: "haskell".into(),
+            node_version: "11.1.3 (938cba990357ae7c4b7f95c8f75dd9d31174bbeb)".into(),
+            pid: Some(1477),
+            rss_bytes: Some(5_372_567_552),
+            vsz_bytes: None,
+            threads: Some(27),
+            uptime_seconds: Some(314_756),
+        };
+        let host = HostStatsSubmitBody {
+            at: at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            node_name: "cn011".into(),
+            network: "mainnet".into(),
+            arch: "x86_64".into(),
+            os: "linux".into(),
+            cpu_cores: 8,
+            mem_total_bytes: Some(8_453_619_712),
+            mem_available_bytes: Some(2_414_870_528),
+            mem_free_bytes: None,
+            swap_total_bytes: None,
+            swap_free_bytes: None,
+            disk_path: "/".into(),
+            disk_total_bytes: Some(64_424_509_440),
+            disk_available_bytes: Some(23_622_320_128),
+        };
+
+        api.submit_nodestats(&node).await.unwrap();
+        api.submit_hoststats(&host).await.unwrap();
+
+        let received = server.received_requests().await.unwrap();
+        let node_req = received
+            .iter()
+            .find(|r| r.url.path().ends_with("/submit/nodestats"))
+            .expect("nodestats POST");
+        assert_eq!(
+            node_req.headers.get("x-api-key").map(|v| v.to_str().unwrap()),
+            Some("test-key")
+        );
+        assert_eq!(
+            node_req
+                .headers
+                .get("x-hostname")
+                .map(|v| v.to_str().unwrap()),
+            Some("cn011")
+        );
+        let node_body: serde_json::Value = serde_json::from_slice(&node_req.body).unwrap();
+        assert_eq!(node_body["network"], "mainnet");
+        assert_eq!(node_body["rss_bytes"], 5_372_567_552_u64);
+        assert!(node_body.get("listen_addrs").is_none());
+
+        let host_req = received
+            .iter()
+            .find(|r| r.url.path().ends_with("/submit/hoststats"))
+            .expect("hoststats POST");
+        let host_body: serde_json::Value = serde_json::from_slice(&host_req.body).unwrap();
+        assert_eq!(host_body["cpu_cores"], 8);
+        assert_eq!(host_body["disk_path"], "/");
+        assert!(host_body.get("startup_host").is_none());
     }
 
     #[tokio::test]

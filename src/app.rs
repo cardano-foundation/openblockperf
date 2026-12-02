@@ -191,8 +191,12 @@ impl Blockperf {
         if features.nodestats || features.hoststats {
             let settings = settings.clone();
             let startup_ctx = startup_ctx.clone();
+            let api = api.clone();
+            let metrics = metrics.clone();
             let cancel = cancel.clone();
-            set.spawn(async move { stats_loop(settings, startup_ctx, cancel).await });
+            set.spawn(async move {
+                stats_loop(settings, startup_ctx, api, metrics, cancel).await
+            });
         }
 
         if let Some(state) = metrics.clone() {
@@ -749,10 +753,12 @@ async fn refresh_api_endpoints(
     }
 }
 
-/// Periodic nodestats / hoststats (console for now; submit later).
+/// Periodic nodestats / hoststats: collect, INFO log, then POST to edge.
 async fn stats_loop(
     settings: Arc<AppSettings>,
     startup_ctx: Arc<RwLock<Option<StartupContext>>>,
+    api: Arc<Mutex<ApiClient>>,
+    metrics: Option<SharedMetrics>,
     cancel: CancellationToken,
 ) -> Result<()> {
     let secs = settings.stats_interval_secs.max(1);
@@ -763,7 +769,49 @@ async fn stats_loop(
             _ = tick.tick() => {}
         }
         let ctx = startup_ctx.read().await.clone();
-        sysstats::collect_and_log(&settings, ctx.as_ref()).await;
+        let (node, host) = sysstats::collect_and_log(&settings, ctx.as_ref()).await;
+        if let Some(snap) = node {
+            let body = sysstats::NodeStatsSubmitBody::from(&snap);
+            let result = {
+                let mut guard = api.lock().await;
+                guard.submit_nodestats(&body).await
+            };
+            match result {
+                Ok(()) => {
+                    local_metrics::record_upload(&metrics, UploadResult::Ok).await;
+                    info!("nodestats submitted");
+                }
+                Err(e) => {
+                    local_metrics::record_upload(
+                        &metrics,
+                        local_metrics::classify_submit_error(&e),
+                    )
+                    .await;
+                    warn!(error = %e, "nodestats submit failed");
+                }
+            }
+        }
+        if let Some(snap) = host {
+            let body = sysstats::HostStatsSubmitBody::from(&snap);
+            let result = {
+                let mut guard = api.lock().await;
+                guard.submit_hoststats(&body).await
+            };
+            match result {
+                Ok(()) => {
+                    local_metrics::record_upload(&metrics, UploadResult::Ok).await;
+                    info!("hoststats submitted");
+                }
+                Err(e) => {
+                    local_metrics::record_upload(
+                        &metrics,
+                        local_metrics::classify_submit_error(&e),
+                    )
+                    .await;
+                    warn!(error = %e, "hoststats submit failed");
+                }
+            }
+        }
     }
 }
 

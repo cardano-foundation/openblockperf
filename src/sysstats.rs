@@ -1,7 +1,8 @@
 //! Node process + host resource snapshots (Haskell and Amaru).
 //!
 //! Prefer `/proc` so both node kinds share one path. Version reuse comes from
-//! [`crate::node_version`]. Console logging only until edge submit lands.
+//! [`crate::node_version`]. Collect + INFO log, then POST to edge
+//! `submit/nodestats` and `submit/hoststats`.
 
 use crate::config::AppSettings;
 use crate::node_logging::StartupContext;
@@ -347,7 +348,13 @@ pub fn log_host_stats(s: &HostStatsSnapshot) {
     );
 }
 
-pub async fn collect_and_log(settings: &AppSettings, startup: Option<&StartupContext>) {
+/// Collect enabled stats, INFO-log them, and return snapshots for edge submit.
+pub async fn collect_and_log(
+    settings: &AppSettings,
+    startup: Option<&StartupContext>,
+) -> (Option<NodeStatsSnapshot>, Option<HostStatsSnapshot>) {
+    let mut node = None;
+    let mut host = None;
     if settings.features.nodestats {
         match collect_node_stats(settings).await {
             Ok(mut snap) => {
@@ -355,6 +362,7 @@ pub async fn collect_and_log(settings: &AppSettings, startup: Option<&StartupCon
                     apply_startup_context_node(&mut snap, ctx);
                 }
                 log_node_stats(&snap);
+                node = Some(snap);
             }
             Err(e) => warn!(error = %e, "nodestats collect failed"),
         }
@@ -371,14 +379,20 @@ pub async fn collect_and_log(settings: &AppSettings, startup: Option<&StartupCon
                     apply_startup_context_host(&mut snap, ctx);
                 }
                 log_host_stats(&snap);
+                host = Some(snap);
             }
             Err(e) => warn!(error = %e, "hoststats collect failed"),
         }
     }
+    (node, host)
 }
 
-/// Draft edge payloads (not posted yet). Kept in sync with input briefing.
-#[derive(Debug, Clone, Serialize)]
+fn sample_at_iso(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// Edge `POST …/submit/nodestats` body (contract fields only).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct NodeStatsSubmitBody {
     pub at: String,
     pub node_name: String,
@@ -390,13 +404,10 @@ pub struct NodeStatsSubmitBody {
     pub vsz_bytes: Option<u64>,
     pub threads: Option<u32>,
     pub uptime_seconds: Option<u64>,
-    pub listen_addrs: Vec<String>,
-    pub n2n_versions: Vec<i64>,
-    pub startup_network: Option<String>,
-    pub git_commit: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+/// Edge `POST …/submit/hoststats` body (contract fields only).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct HostStatsSubmitBody {
     pub at: String,
     pub node_name: String,
@@ -412,13 +423,12 @@ pub struct HostStatsSubmitBody {
     pub disk_path: String,
     pub disk_total_bytes: Option<u64>,
     pub disk_available_bytes: Option<u64>,
-    pub startup_host: Option<String>,
 }
 
 impl From<&NodeStatsSnapshot> for NodeStatsSubmitBody {
     fn from(s: &NodeStatsSnapshot) -> Self {
         Self {
-            at: s.at.to_rfc3339(),
+            at: sample_at_iso(s.at),
             node_name: s.node_name.clone(),
             network: s.network.clone(),
             node_kind: s.node_kind.clone(),
@@ -428,32 +438,32 @@ impl From<&NodeStatsSnapshot> for NodeStatsSubmitBody {
             vsz_bytes: s.vsz_bytes,
             threads: s.threads,
             uptime_seconds: s.uptime_seconds,
-            listen_addrs: s.listen_addrs.clone(),
-            n2n_versions: s.n2n_versions.clone(),
-            startup_network: s.startup_network.clone(),
-            git_commit: s.git_commit.clone(),
         }
     }
 }
 
 impl From<&HostStatsSnapshot> for HostStatsSubmitBody {
     fn from(s: &HostStatsSnapshot) -> Self {
+        let disk_total = s.disk_total_bytes;
+        let disk_available = match (s.disk_available_bytes, disk_total) {
+            (Some(a), Some(t)) if a > t => Some(t),
+            (a, _) => a,
+        };
         Self {
-            at: s.at.to_rfc3339(),
+            at: sample_at_iso(s.at),
             node_name: s.node_name.clone(),
             network: s.network.clone(),
             arch: s.arch.clone(),
             os: s.os.clone(),
-            cpu_cores: s.cpu_cores,
+            cpu_cores: s.cpu_cores.max(1),
             mem_total_bytes: s.mem_total_bytes,
             mem_available_bytes: s.mem_available_bytes,
             mem_free_bytes: s.mem_free_bytes,
             swap_total_bytes: s.swap_total_bytes,
             swap_free_bytes: s.swap_free_bytes,
             disk_path: s.disk_path.clone(),
-            disk_total_bytes: s.disk_total_bytes,
-            disk_available_bytes: s.disk_available_bytes,
-            startup_host: s.startup_host.clone(),
+            disk_total_bytes: disk_total,
+            disk_available_bytes: disk_available,
         }
     }
 }
@@ -532,5 +542,59 @@ mod tests {
         assert_eq!(node.startup_network.as_deref(), Some("preview"));
         assert_eq!(host.arch, "x86_64");
         assert_eq!(host.startup_host.as_deref(), Some("relay"));
+    }
+
+    #[test]
+    fn submit_bodies_match_edge_contract_shape() {
+        let at = DateTime::parse_from_rfc3339("2026-12-02T15:44:00.000Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let node = NodeStatsSnapshot {
+            at,
+            node_name: "cn011".into(),
+            network: "mainnet".into(),
+            node_kind: "haskell".into(),
+            node_systemd_unit: "cnode.service".into(),
+            node_version: "11.1.3 (938cba990357ae7c4b7f95c8f75dd9d31174bbeb)".into(),
+            pid: Some(1477),
+            rss_bytes: Some(5_372_567_552),
+            vsz_bytes: None,
+            threads: Some(27),
+            uptime_seconds: Some(314_756),
+            listen_addrs: vec!["0.0.0.0:3001".into()],
+            n2n_versions: vec![14],
+            startup_network: Some("mainnet".into()),
+            git_commit: Some("deadbeef".into()),
+        };
+        let body = NodeStatsSubmitBody::from(&node);
+        let v = serde_json::to_value(&body).unwrap();
+        assert_eq!(v["at"], "2026-12-02T15:44:00.000Z");
+        assert_eq!(v["network"], "mainnet");
+        assert_eq!(v["rss_bytes"], 5_372_567_552_u64);
+        assert!(v.get("listen_addrs").is_none());
+        assert!(v.get("git_commit").is_none());
+
+        let host = HostStatsSnapshot {
+            at,
+            node_name: "cn011".into(),
+            network: "mainnet".into(),
+            arch: "x86_64".into(),
+            os: "linux".into(),
+            cpu_cores: 8,
+            mem_total_bytes: Some(8_453_619_712),
+            mem_available_bytes: Some(2_414_870_528),
+            mem_free_bytes: None,
+            swap_total_bytes: None,
+            swap_free_bytes: None,
+            disk_path: "/".into(),
+            disk_total_bytes: Some(10),
+            disk_available_bytes: Some(20), // invalid; clamped
+            startup_host: Some("cn011".into()),
+        };
+        let body = HostStatsSubmitBody::from(&host);
+        let v = serde_json::to_value(&body).unwrap();
+        assert_eq!(v["disk_available_bytes"], 10);
+        assert!(v.get("startup_host").is_none());
+        assert_eq!(v["cpu_cores"], 8);
     }
 }
