@@ -1,0 +1,138 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and smoke-test artifacts without creating a GitHub Release"
+        type: boolean
+        default: true
+      date_patch:
+        description: "Optional YYMMDD patch override (empty = today UTC)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-22.04
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Stamp version (MAJOR.MINOR.YYMMDD[-pre])
+        id: version
+        run: |
+          chmod +x contrib/set-version.sh
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            ./contrib/set-version.sh --from-tag "${GITHUB_REF_NAME}"
+          elif [[ -n "${{ inputs.date_patch }}" ]]; then
+            ./contrib/set-version.sh --date "${{ inputs.date_patch }}"
+          else
+            ./contrib/set-version.sh
+          fi
+          VER="$(./contrib/set-version.sh --print)"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "Stamped Cargo version ${VER}"
+      - name: Install musl toolchain (x86_64)
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+      - name: Install cross (aarch64 musl)
+        if: matrix.target == 'aarch64-unknown-linux-musl'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cross
+      - name: Test (host)
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: cargo test --locked
+      - name: Build release binary (x86_64 musl)
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Build release binary (aarch64 musl via cross)
+        if: matrix.target == 'aarch64-unknown-linux-musl'
+        run: cross build --release --locked --target ${{ matrix.target }}
+      - name: Smoke-test artifact
+        run: |
+          BIN="target/${{ matrix.target }}/release/blockperf"
+          if [[ "${{ matrix.target }}" == "aarch64-unknown-linux-musl" ]]; then
+            sudo apt-get update
+            sudo apt-get install -y qemu-user-static
+            OUT="$(qemu-aarch64-static "$BIN" version)"
+          else
+            OUT="$("$BIN" version)"
+          fi
+          echo "$OUT"
+          echo "$OUT" | grep -F "${{ steps.version.outputs.version }}"
+          file "$BIN" || true
+          ldd "$BIN" 2>&1 | head -5 || true
+      - name: Pack archive
+        run: |
+          TAG="v${{ steps.version.outputs.version }}"
+          ARCH="${{ matrix.target }}"
+          STAGE="blockperf-${TAG}-${ARCH}"
+          mkdir -p "dist/${STAGE}"
+          cp "target/${{ matrix.target }}/release/blockperf" "dist/${STAGE}/"
+          cp LICENSE "dist/${STAGE}/" 2>/dev/null || true
+          tar -C dist -czf "dist/${STAGE}.tar.gz" "${STAGE}"
+          (cd dist && sha256sum "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blockperf-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/') && github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Assemble SHA256SUMS and release assets
+        run: |
+          mkdir -p release
+          find artifacts -type f -name '*.tar.gz' -exec cp {} release/ \;
+          (cd release && sha256sum *.tar.gz > SHA256SUMS)
+          cat release/SHA256SUMS
+          ls -la release
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release/*.tar.gz
+            release/SHA256SUMS
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-beta') }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  dry_run:
+    if: github.event_name == 'workflow_dispatch' && inputs.dry_run == true
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: List dry-run artifacts
+        run: find artifacts -type f | sort

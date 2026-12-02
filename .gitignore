@@ -4,6 +4,10 @@ __pycache__/
 *$py.class
 *.egg-info
 
+# Rust (any nested crate target dir, not only repo-root /target/)
+target/
+archive/python/.venv/
+
 # Environment variables
 .envrc
 .env
@@ -29,3 +33,7 @@ logs*
 *.fuse*
 .python-version
 build/*
+input/*
+
+# Local operator helpers
+/scripts/

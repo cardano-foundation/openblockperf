@@ -1,14 +1,16 @@
 # OpenBlockPerf Client Overview
 
-The OpenBlockPerf client is published on PyPI as `[openblockperf](https://pypi.org/project/openblockperf/)`.
+The OpenBlockPerf client is the Rust `blockperf` binary. Operators install it
+with the shell bootstrap and `blockperf init` wizard; see the
+[Installer Guide](blockperf-install.md). It then runs as the
+`openblockperf.service` systemd unit on a Cardano relay node.
 
-In most cases, the client is installed and configured with the
-[Installer Guide](blockperf-install.md) and runs afterwards as a systemd
-service on a Cardano relay node.
+Historical Python packages on PyPI are not used for new installs. For an
+in-place cutover see [upgrade-rust.md](upgrade-rust.md).
 
-Once installed and started, the OpenBlockPerf client parses selected namespace
-tracer messages emitted by `cardano-node`. This is why a specific set of node
-tracers must be enabled in the node configuration. See the
+Once installed and started, the client parses selected namespace tracer
+messages from `cardano-node` (Haskell) or Amaru. Haskell nodes need a specific
+set of tracers enabled; see the
 [Trace Options Guide](blockperf-traceoptions.md).
 
 The parsed information is submitted to a central backend with the goal

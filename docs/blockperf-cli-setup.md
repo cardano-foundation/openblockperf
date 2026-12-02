@@ -1,0 +1,102 @@
+# CLI setup: doctor, init, update
+
+Setup and diagnostics live in the Rust `blockperf` binary. The shell
+installer is only the first-touch bootstrap: obtain and verify a binary
+(or accept `LOCAL_BINARY` / `--from-source`), then hand off to `init`.
+
+## Decisions
+
+1. Executable name stays `blockperf`; service stays `openblockperf.service`.
+2. `blockperf doctor` is read-only and local: no registration, no telemetry.
+3. `blockperf init` is the config/systemd wizard (interactive by default).
+4. `blockperf update` is the shared upgrade path (interactive, `--yes`, shell `--update`).
+5. Node TraceOptions / `AMARU_LOG_JSON` + `AMARU_TRACE` change only with explicit
+   `--apply-node-logging` approval (suggestions are always printed; node units
+   are not rewritten by default).
+6. Registration (`register-ip` / `register-calidus`) is never part of bootstrap.
+
+## Config axes
+
+| Field | Role |
+|-------|------|
+| `node_systemd_unit` | Cardano/Amaru node unit (`After=` / `PartOf=` + discovery) |
+| `node_unit_name` | Journal source unit when `tracer_log_file` is unset |
+| `logfile_host_filter` | File-mode content filter (empty = accept all) |
+
+Legacy file-mode configs that stored the host in `node_unit_name` migrate on
+load into `logfile_host_filter`.
+
+## doctor
+
+```bash
+# After install (uses OPENBLOCKPERF_CONFIG / install config when present)
+blockperf doctor
+
+# Before install / explicit probe
+blockperf --config ./probe.json doctor --window 600 --max-lines 800
+blockperf doctor --tracer-log-file /var/log/tracer.json --logfile-host-filter hh-hongkong
+blockperf doctor --follow 30
+```
+
+Reports: source access, log format, detected node, peer/block signal counts,
+whether a complete sample was observed, and node-logging readiness.
+Distinguishes **config error** vs **insufficient evidence** in a quiet window.
+
+## init
+
+Interactive wizard (default when bootstrap finishes without `--yes`):
+
+```bash
+sudo blockperf init
+```
+
+Prompts for node kind, node systemd unit (with discovery), journal vs
+logfile, network, and node name; runs doctor; prints the planned unit
+(including `PartOf=` on the node); then applies config + systemd.
+
+Unattended:
+
+```bash
+sudo blockperf init --yes \
+  --install-dir /opt/cardano/openblockperf \
+  --node-kind haskell \
+  --node-systemd-unit cardano-node.service \
+  --node-unit-name cardano-tracer.service
+
+sudo blockperf init --dry-run --node-kind amaru
+```
+
+Registration: run `blockperf register-ip` or `register-calidus` when needed.
+
+## update
+
+```bash
+blockperf update --check
+sudo blockperf update --yes
+sudo blockperf update --yes --version 3.11.261202
+sudo blockperf update --yes --allow-beta
+sudo blockperf update --yes --local-artifact-dir ./dist --allow-replace-local
+```
+
+Official GitHub Releases (musl) are the default; latest **stable** only unless
+`--allow-beta`. Provenance is recorded under
+`${INSTALL_DIR}/install-provenance.json`. Concurrent updates are serialized;
+the previous binary is kept as `bin/blockperf.prev`.
+
+`doctor` / `init` / other CLI commands print a banner when a newer stable
+exists. The `run` service logs the same notice about every six hours.
+
+### Optional timer (off by default)
+
+See [`contrib/systemd/openblockperf-update.timer`](../contrib/systemd/openblockperf-update.timer).
+Do not enable until you have reviewed `blockperf update --check`.
+
+## Bootstrap relationship
+
+```bash
+sudo ./blockperf-install.sh          # binary + interactive init
+sudo ./blockperf-install.sh --yes …  # binary + init --yes
+sudo ./blockperf-install.sh --update # delegates to blockperf update
+```
+
+See [blockperf-install.md](blockperf-install.md).

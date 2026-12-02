@@ -1,0 +1,15 @@
+{
+  "at": "2025-09-12T16:52:11.098464254Z",
+  "ns": "BlockFetch.Client.SendFetchRequest",
+  "data": {
+    "head": "9d096f3fbe809021bcb78d6391751bf2725787380ea367bbe2fb93634ac613b1",
+    "kind": "SendFetchRequest",
+    "length": 1,
+    "peer": {
+      "connectionId": "198.51.100.10:30002 203.0.113.40:5355"
+    }
+  },
+  "sev": "Info",
+  "thread": "88864",
+  "host": "test-node"
+}

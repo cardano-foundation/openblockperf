@@ -1,0 +1,422 @@
+//! OpenBlockPerf CLI (`blockperf`).
+
+use anyhow::{anyhow, bail, Result};
+use clap::{Parser, Subcommand};
+use openblockperf::apiclient::ApiClient;
+use openblockperf::app::{Blockperf, CLIENT_VERSION};
+use openblockperf::calidus::sign_challenge_from_skey_file;
+use openblockperf::config::{env_filter_for_settings, load_settings, CliOverrides};
+use openblockperf::doctor::{default_service_config_path, run_doctor, DoctorOptions};
+use openblockperf::init_cmd::{run_init, InitOptions};
+use openblockperf::install_paths::{BinaryProvenance, InstallLayout, DEFAULT_INSTALL_DIR};
+use openblockperf::release_check::print_cli_update_banner;
+use openblockperf::update_cmd::{run_update, UpdateOptions};
+use std::path::PathBuf;
+use tracing::info;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "blockperf",
+    version = CLIENT_VERSION,
+    about = "OpenBlockPerf client"
+)]
+struct Cli {
+    /// Path to config JSON/YAML (OPENBLOCKPERF_CONFIG)
+    #[arg(long, env = "OPENBLOCKPERF_CONFIG")]
+    config: Option<PathBuf>,
+
+    #[arg(long, env = "OPENBLOCKPERF_NETWORK")]
+    network: Option<String>,
+
+    #[arg(long, env = "OPENBLOCKPERF_API_URL")]
+    api_url: Option<String>,
+
+    #[arg(long, env = "OPENBLOCKPERF_API_KEY")]
+    api_key: Option<String>,
+
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// Print version
+    Version,
+    /// Run the long-lived telemetry service
+    Run {
+        #[arg(long, env = "OPENBLOCKPERF_NODE_UNIT_NAME")]
+        node_unit_name: Option<String>,
+        #[arg(long, env = "OPENBLOCKPERF_TRACER_LOG_FILE")]
+        tracer_log_file: Option<PathBuf>,
+        #[arg(long, env = "OPENBLOCKPERF_NODE_KIND")]
+        node_kind: Option<String>,
+        #[arg(long, env = "OPENBLOCKPERF_LOGFILE_HOST_FILTER")]
+        logfile_host_filter: Option<String>,
+        #[arg(long, env = "OPENBLOCKPERF_NODE_SYSTEMD_UNIT")]
+        node_systemd_unit: Option<String>,
+    },
+    /// Read-only local diagnostics (no registration / telemetry)
+    Doctor {
+        #[arg(long, default_value_t = 300)]
+        window: u64,
+        #[arg(long, default_value_t = 500)]
+        max_lines: usize,
+        /// Bounded live follow in seconds
+        #[arg(long)]
+        follow: Option<u64>,
+        #[arg(long, env = "OPENBLOCKPERF_NODE_UNIT_NAME")]
+        node_unit_name: Option<String>,
+        #[arg(long, env = "OPENBLOCKPERF_TRACER_LOG_FILE")]
+        tracer_log_file: Option<PathBuf>,
+        #[arg(long, env = "OPENBLOCKPERF_NODE_KIND")]
+        node_kind: Option<String>,
+        #[arg(long, env = "OPENBLOCKPERF_LOGFILE_HOST_FILTER")]
+        logfile_host_filter: Option<String>,
+        #[arg(long, env = "OPENBLOCKPERF_NODE_SYSTEMD_UNIT")]
+        node_systemd_unit: Option<String>,
+    },
+    /// Interactive / unattended setup (uses doctor diagnostics)
+    Init {
+        #[arg(long, default_value = DEFAULT_INSTALL_DIR)]
+        install_dir: PathBuf,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        skip_doctor: bool,
+        #[arg(long)]
+        apply_node_logging: bool,
+        #[arg(long)]
+        service_user: Option<String>,
+        #[arg(long)]
+        service_group: Option<String>,
+        #[arg(long, env = "OPENBLOCKPERF_NODE_NAME")]
+        node_name: Option<String>,
+        #[arg(long, env = "OPENBLOCKPERF_NODE_UNIT_NAME")]
+        node_unit_name: Option<String>,
+        #[arg(long, env = "OPENBLOCKPERF_TRACER_LOG_FILE")]
+        tracer_log_file: Option<PathBuf>,
+        #[arg(long, env = "OPENBLOCKPERF_NODE_KIND")]
+        node_kind: Option<String>,
+        #[arg(long, env = "OPENBLOCKPERF_LOGFILE_HOST_FILTER")]
+        logfile_host_filter: Option<String>,
+        #[arg(long, env = "OPENBLOCKPERF_NODE_SYSTEMD_UNIT")]
+        node_systemd_unit: Option<String>,
+        /// Record provenance as local-build (installer LOCAL_BINARY path)
+        #[arg(long)]
+        local_build: bool,
+    },
+    /// Upgrade the managed binary (shared path for shell --update)
+    Update {
+        #[arg(long, default_value = DEFAULT_INSTALL_DIR)]
+        install_dir: PathBuf,
+        #[arg(long)]
+        check: bool,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        version: Option<String>,
+        /// Directory with local release-shaped artifacts (tar.gz + SHA256SUMS or blockperf)
+        #[arg(long)]
+        local_artifact_dir: Option<PathBuf>,
+        #[arg(long)]
+        allow_replace_local: bool,
+        /// Allow installing a -beta / GitHub prerelease
+        #[arg(long)]
+        allow_beta: bool,
+    },
+    /// Register via Calidus challenge signing
+    RegisterCalidus {
+        #[arg(long)]
+        pool_id: String,
+        #[arg(long)]
+        calidus_skey: PathBuf,
+    },
+    /// Register an ApiKey bound to this relay's public IP(s)
+    RegisterIp {
+        #[arg(long)]
+        force_renewal: bool,
+        #[arg(long)]
+        update_ip: bool,
+    },
+}
+
+fn overrides_from(
+    cli: &Cli,
+    node_unit_name: Option<String>,
+    tracer_log_file: Option<PathBuf>,
+    node_kind: Option<String>,
+    logfile_host_filter: Option<String>,
+    node_systemd_unit: Option<String>,
+) -> CliOverrides {
+    CliOverrides {
+        network: cli.network.clone(),
+        api_url: cli.api_url.clone(),
+        api_key: cli.api_key.clone(),
+        node_unit_name,
+        tracer_log_file,
+        node_kind,
+        logfile_host_filter,
+        node_systemd_unit,
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+
+    match &cli.command {
+        Commands::Version => {
+            println!("openblockperf {CLIENT_VERSION}");
+            return Ok(());
+        }
+        Commands::Update {
+            install_dir,
+            check,
+            yes,
+            version,
+            local_artifact_dir,
+            allow_replace_local,
+            allow_beta,
+        } => {
+            // Lightweight default filter for update path (no config required).
+            let _ = tracing_subscriber::fmt()
+                .with_env_filter(env_filter_for_settings("warn")?)
+                .try_init();
+            return run_update(UpdateOptions {
+                install_dir: install_dir.clone(),
+                check_only: *check,
+                yes: *yes,
+                version: version.clone(),
+                local_artifact_dir: local_artifact_dir.clone(),
+                allow_replace_local: *allow_replace_local,
+                allow_beta: *allow_beta,
+                github_repo: "cardano-foundation/openblockperf".into(),
+                skip_version_smoke: false,
+            })
+            .await;
+        }
+        _ => {}
+    }
+
+    // Best-effort update banner on interactive CLI commands (not on `run`).
+    if !matches!(cli.command, Commands::Run { .. } | Commands::Version) {
+        print_cli_update_banner().await;
+    }
+
+    let (node_unit_name, tracer_log_file, node_kind, logfile_host_filter, node_systemd_unit) =
+        match &cli.command {
+            Commands::Run {
+                node_unit_name,
+                tracer_log_file,
+                node_kind,
+                logfile_host_filter,
+                node_systemd_unit,
+            }
+            | Commands::Doctor {
+                node_unit_name,
+                tracer_log_file,
+                node_kind,
+                logfile_host_filter,
+                node_systemd_unit,
+                ..
+            }
+            | Commands::Init {
+                node_unit_name,
+                tracer_log_file,
+                node_kind,
+                logfile_host_filter,
+                node_systemd_unit,
+                ..
+            } => (
+                node_unit_name.clone(),
+                tracer_log_file.clone(),
+                node_kind.clone(),
+                logfile_host_filter.clone(),
+                node_systemd_unit.clone(),
+            ),
+            _ => (None, None, None, None, None),
+        };
+
+    let config_path = cli.config.clone().or_else(|| {
+        matches!(cli.command, Commands::Doctor { .. } | Commands::Run { .. })
+            .then(|| {
+                let p = default_service_config_path();
+                p.is_file().then_some(p)
+            })
+            .flatten()
+    });
+
+    let overrides = overrides_from(
+        &cli,
+        node_unit_name,
+        tracer_log_file,
+        node_kind,
+        logfile_host_filter,
+        node_systemd_unit,
+    );
+    let settings = load_settings(config_path.as_deref(), overrides)?;
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(env_filter_for_settings(&settings.log_level)?)
+        .try_init();
+
+    match cli.command {
+        Commands::Version | Commands::Update { .. } => unreachable!(),
+        Commands::Run { .. } => {
+            info!(
+                network = settings.network.as_str(),
+                node = %settings.node_name,
+                log_level = %settings.log_level,
+                "starting blockperf"
+            );
+            Blockperf::new(settings).start().await
+        }
+        Commands::Doctor {
+            window,
+            max_lines,
+            follow,
+            ..
+        } => {
+            let report = run_doctor(
+                &settings,
+                DoctorOptions {
+                    window_secs: window,
+                    max_lines,
+                    follow_secs: follow,
+                    force_file: None,
+                },
+            )
+            .await?;
+            report.print_human();
+            Ok(())
+        }
+        Commands::Init {
+            install_dir,
+            yes,
+            dry_run,
+            skip_doctor,
+            apply_node_logging,
+            service_user,
+            service_group,
+            local_build,
+            node_name,
+            node_unit_name,
+            tracer_log_file,
+            node_kind,
+            logfile_host_filter,
+            node_systemd_unit,
+            ..
+        } => {
+            let mut init_opts = InitOptions {
+                install_dir,
+                yes,
+                dry_run,
+                skip_doctor,
+                apply_node_logging,
+                node_name,
+                node_unit_name,
+                tracer_log_file,
+                node_kind,
+                logfile_host_filter,
+                node_systemd_unit,
+                network: cli.network.clone(),
+                api_key: cli.api_key.clone(),
+                binary_source: if local_build {
+                    BinaryProvenance::LocalBuild
+                } else {
+                    BinaryProvenance::OfficialRelease
+                },
+                binary_version: CLIENT_VERSION.to_string(),
+                ..Default::default()
+            };
+            if let Some(u) = service_user {
+                init_opts.service_user = u;
+            }
+            if let Some(g) = service_group {
+                init_opts.service_group = g;
+            }
+            // Prefer existing install config when --config omitted.
+            let mut settings = settings;
+            let layout = InstallLayout::from_install_dir(&init_opts.install_dir);
+            if cli.config.is_none() && layout.config_file.is_file() {
+                openblockperf::config::apply_config_file(&mut settings, &layout.config_file)?;
+            }
+            run_init(settings, init_opts).await
+        }
+        Commands::RegisterCalidus {
+            pool_id,
+            calidus_skey,
+        } => {
+            let mut api = ApiClient::new(settings, false).await?;
+            if let Some(url) = api.selected_base_url() {
+                println!("API URL: {url}");
+            }
+            let challenge = api.request_calidus_challenge(&pool_id).await?;
+            let signature = sign_challenge_from_skey_file(&calidus_skey, &challenge)?;
+            let apikey = api.submit_calidus(&pool_id, &signature).await?;
+            println!("API_KEY={apikey}");
+            Ok(())
+        }
+        Commands::RegisterIp {
+            force_renewal,
+            update_ip,
+        } => {
+            if force_renewal && update_ip {
+                bail!("You cant provide --force-renewal and --update-ip together!");
+            }
+            if update_ip
+                && settings
+                    .api_key
+                    .as_ref()
+                    .filter(|k| !k.is_empty())
+                    .is_none()
+            {
+                bail!(
+                    "--update-ip requires an existing api_key in the config file \
+                     or OPENBLOCKPERF_API_KEY."
+                );
+            }
+            let mut api = ApiClient::new(settings, false).await?;
+            if let Some(url) = api.selected_base_url() {
+                println!("API URL: {url}");
+            }
+            let (response, proofs, used_legacy) = api.register_ip(force_renewal, update_ip).await?;
+            for (family, label) in [("v4", "IPv4"), ("v6", "IPv6")] {
+                match proofs.get(family) {
+                    Some(proof) => {
+                        let detected = proof
+                            .ip
+                            .as_ref()
+                            .map(|ip| format!(" (detected {ip})"))
+                            .unwrap_or_default();
+                        println!("{label} proof accepted{detected}");
+                        let ip_value = proof.ip.as_deref().unwrap_or("validated");
+                        println!("RELAY_IP_{}={ip_value}", family.to_ascii_uppercase());
+                    }
+                    None => println!("{label} proof unavailable"),
+                }
+            }
+            if used_legacy {
+                eprintln!(
+                    "Fell back to legacy single-stack registration. \
+                     The other address family may get 401 until you re-run with working proofs."
+                );
+            } else if proofs.len() == 1 {
+                eprintln!(
+                    "Only one address family was proven. \
+                     The other family may get 401 until you run --update-ip with both proofs."
+                );
+            }
+            let apikey = response
+                .apikey
+                .filter(|k| !k.is_empty())
+                .ok_or_else(|| anyhow!("No registration response / apikey from API"))?;
+            println!("API_KEY={apikey}");
+            if let Some(ips) = response.ipaddress {
+                println!("IP: {ips}");
+            }
+            Ok(())
+        }
+    }
+}

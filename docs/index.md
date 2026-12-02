@@ -5,11 +5,34 @@ It reads the nodes logs and collects the entries it is interested in. These
 can be categorize into three main parts.
 
 * **Block timings** is about measuring different times regarding to a specific block.
-    See blocksamples.md
-* **Node Peers** is about monitoring the peers a node is connected to.
-    See peers.md
+    See blocksample.md
+* **Node Peers** is about connection sessions (HandshakeSuccess, temperatures,
+    node generation / restart). See peers.md.
+    Terminology (inbound/outbound vs upstream/downstream):
+    network-terminology.md
+    Backend ingest notes: backend-peer-events.md, backend-blocksample.md
+    Plan: peer-data-plan.md
+    Local metrics: local-peer-metrics.md
 * **Transactions** is about the transactions this node sees and has seen.
     Transactions have not been implemented yet
+
+### Log parsing
+
+- Haskell baseline (namespaces for blocksamples, peering, restarts):
+  [haskell-log-parsing.md](haskell-log-parsing.md)
+- Amaru mapping (blockperf four steps + peer sessions):
+  [amaru-log-parsing.md](amaru-log-parsing.md)
+- Python→Rust upgrade: [upgrade-rust.md](upgrade-rust.md)
+- Amaru oBPF signal catalogue (for node team / journal):
+  [obpf-amaru-signals.md](obpf-amaru-signals.md)
+
+### Install / setup
+
+- Bootstrap + init wizard: [blockperf-install.md](blockperf-install.md)
+  (`blockperf-install.sh` → `blockperf init`)
+- Amaru notes: [blockperf-install-amaru.md](blockperf-install-amaru.md)
+- CLI day-2 (`doctor` / `init` / `update`): [blockperf-cli-setup.md](blockperf-cli-setup.md)
+- Python→Rust cutover: [upgrade-rust.md](upgrade-rust.md)
 
 Everything is specific to the local cardano-node this client is supposed to
 run with.

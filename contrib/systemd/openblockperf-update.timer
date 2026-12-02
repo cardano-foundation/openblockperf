@@ -1,0 +1,24 @@
+# Optional auto-update timer (DISABLED by default).
+# Install and enable only after reviewing `blockperf update --check`.
+#
+#   sudo install -m 644 contrib/systemd/openblockperf-update.service \
+#     /etc/systemd/system/openblockperf-update.service
+#   sudo install -m 644 contrib/systemd/openblockperf-update.timer \
+#     /etc/systemd/system/openblockperf-update.timer
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now openblockperf-update.timer
+#
+# The collector unit (openblockperf.service) stays unprivileged. This timer
+# runs as root only to replace the managed binary.
+
+[Unit]
+Description=Periodic OpenBlockPerf binary update check
+Documentation=file:///opt/cardano/openblockperf
+
+[Timer]
+OnCalendar=weekly
+Persistent=true
+RandomizedDelaySec=4h
+
+[Install]
+WantedBy=timers.target

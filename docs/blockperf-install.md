@@ -1,190 +1,104 @@
-# OpenBlockPerf Installer Guide
+# OpenBlockPerf Install Guide
 
-This document describes how to install, reinstall, remove, and validate the OpenBlockPerf client with `blockperf-install.sh`.
+Install the Rust `blockperf` client with a thin shell bootstrap, then finish
+setup with the interactive `blockperf init` wizard.
+
+Day-2: [`blockperf-cli-setup.md`](blockperf-cli-setup.md) (`doctor` / `init` /
+`update`). Versioning: [`versioning.md`](versioning.md).  
+Python→Rust cutover: [`upgrade-rust.md`](upgrade-rust.md).
+
+Official binaries: https://github.com/cardano-foundation/openblockperf/releases  
+(musl Linux `x86_64` / `aarch64`, series `3.11.YYMMDD`).
 
 ## Quick start
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/cardano-foundation/openblockperf/main/blockperf-install.sh -o blockperf-install.sh
-chmod +x blockperf-install.sh
-sudo ./blockperf-install.sh
+# optional: less blockperf-install.sh
+bash blockperf-install.sh
 ```
 
-In interactive mode, the installer asks whether you want **preview-only** mode first: it resolves settings and prints the plan but skips installing the package, writing systemd files, and starting the service. (OS package installs during preflight may still run if dependencies are missing.) Answer **No** to run a full install.
+The script prints a short plan, asks **Y/n per step**, and escalates with
+`sudo` only when needed. It does **not** run `apt`/`dnf`. Host must already
+provide `curl` (or `wget`), `tar`, `sha256sum`, and `systemctl`.
 
-Piped or non-interactive runs (for example `curl ... | sudo bash`) have no terminal for prompts — use **`--yes`** for a fully unattended install.
+Flow:
+
+1. **Bootstrap** — download+verify latest **stable** musl release (or
+   `LOCAL_BINARY` / `--from-source`), install under
+   `/opt/cardano/openblockperf`, write `/usr/local/bin/blockperf`, ensure
+   service user.
+2. **`blockperf init`** — wizard for node unit, journal vs logfile, network;
+   writes `config.json` and `openblockperf.service` with `After=` / `PartOf=`
+   on the node unit.
+3. **Registration** — separate: `blockperf register-ip` or
+   `register-calidus`.
+
+Unattended:
+
+```bash
+sudo bash blockperf-install.sh --yes \
+  --node-kind haskell \
+  --node-systemd-unit cardano-node.service \
+  --node-unit-name cardano-tracer.service \
+  --network mainnet
+```
+
+Pin: `RELEASE_VERSION=3.11.261202 sudo -E bash blockperf-install.sh --yes …`  
+Beta assets: `--allow-beta` (never selected as latest stable by default).
+
+Amaru: `--node-kind amaru` or [`blockperf-install-amaru.md`](blockperf-install-amaru.md).
 
 ## Modes
 
-- `--install` (default): install to a new target directory. Fails immediately if
-  `${INSTALL_DIR}` already exists (before the configuration wizard).
-- `--reinstall`: replace install directory and reinstall artifacts.
-- `--update`: update only the installed `openblockperf` package in the existing
-  venv. After a successful upgrade, interactive mode asks whether to restart
-  `openblockperf.service` (with `--yes`, restart is automatic when the unit is
-  already active).
-- `--remove`: remove service, wrapper, and install directory.
+| Flag | Behaviour |
+|------|-----------|
+| (default) | Bootstrap binary, then `blockperf init` |
+| `--update` | `blockperf update` (binary-owned) |
+| `--remove` | Remove binary/wrapper/unit (keeps config) |
+| `--purge-config` | Also delete config on `--remove` |
+| `--skip-init` | Binary only |
+| `--from-source` | `cargo build --release` |
+| `--binary PATH` | Install local binary |
+| `--yes` | Non-interactive bootstrap + `init --yes` |
+| `--dry-run` | `init --dry-run` |
+| `--allow-beta` | Allow `-beta` / prerelease assets |
 
-## Common options
-
-- `--yes`: non-interactive mode, accepts prompts automatically (required for unattended installs when stdin is not a TTY).
-- `--version`: print installer script version and exit.
-- `--user-context <username>`: service user.
-- `--node-unit-name <unit>`: cardano-node systemd unit.
-- `--tracer-log-file <path>`: optional path to a cardano-tracer logfile. When set, blockperf reads this file instead of journald.
-- `--node-name <name>`: operator node label (defaults to OS hostname).
-- `--node-config <path>`: path to node `config.json`.
-- `--network mainnet|preprod|preview`: network override.
-- `--api-key-file <path>`: read API key from file (recommended).
-- `--api-key <value>`: provide API key directly (less secure, visible in process list).
-- `--api-key-mode <calidus|relay>`: fallback mode when no explicit key is provided.
-  - default without `--yes`: `calidus`
-  - default with `--yes`: `relay`
-
-The installer also performs an online installer-version check and can offer a self-update if a newer script is available.
-
-**Node config path:** the script derives `config.json` from the unit’s `ExecStart` and expands variables such as `$CONFIG` using the unit’s merged `Environment` and `EnvironmentFiles`. If the path is still wrong or missing, interactive mode asks for the absolute path; an empty answer exits the installer.
-
-**Log source selection:** interactive installs ask whether blockperf should read tracer messages from journald (default) or a logfile path. If logfile mode is selected, the installer stores `tracer_log_file` in config and blockperf follows rotation on that file path.
-
-## API key flow
-
-- Preferred: `--api-key-file /path/to/keyfile`
-- Alternative: export `OPENBLOCKPERF_API_KEY` before install (written to `api_key` in the config file) and run with `sudo -E`
-- Interactive mode can prompt for the key with hidden input. If you do not
-  already have a key, it asks whether to register an IP-address bound key
-  for this node and, if confirmed, stores it in the config file after
-  package install.
-- `--yes` without an explicit key defaults to `--api-key-mode relay` and
-  runs `blockperf register-ip` after package install.
-- `--api-key-mode relay` triggers public-IP based auto-registration after package install.
-
-If no key is provided, register after install:
+## After install
 
 ```bash
-<INSTALL_DIR>/venv/bin/blockperf --config ${INSTALL_DIR}/config.json register-ip
+blockperf doctor
+systemctl status openblockperf
+journalctl -fu openblockperf
+sudo blockperf update --check
 ```
 
-Relay/IP registration (for unattended relays):
+Haskell TraceOptions: [`blockperf-traceoptions.md`](blockperf-traceoptions.md).  
+Amaru logging: [`amaru-log-parsing.md`](amaru-log-parsing.md).
+
+## Config axes
+
+Default: `/opt/cardano/openblockperf/config.json` (`chmod 640`).
+
+| Field | Role |
+|-------|------|
+| `node_systemd_unit` | Node unit for `After=` / `PartOf=` |
+| `node_unit_name` | Journal unit when not using a logfile |
+| `logfile_host_filter` | File-mode host filter (empty = all) |
+| `tracer_log_file` | `null` = journald; path = logfile mode |
+| `node_kind` | `haskell` or `amaru` |
+| `network` | `mainnet` / `preprod` / `preview` |
+| `api_key` | From `register-*` or `--api-key` |
+
+## Updates (no shell)
 
 ```bash
-<INSTALL_DIR>/venv/bin/blockperf --config ${INSTALL_DIR}/config.json register-ip
+sudo blockperf update --check
+sudo blockperf update --yes
+sudo blockperf update --yes --version 3.11.261202
+sudo blockperf update --yes --allow-beta   # beta only when you mean it
 ```
 
-In relay mode, the client proves IPv4 and IPv6 separately (as available) via
-`/registration/ip/proof`, then submits short-lived proof tokens to
-`/registration/ip` so one API key is bound to the validated public IP(s). If a
-proof fails, it falls back to legacy single-stack registration.
-
-Calidus-key information:
-- https://forum.cardano.org/t/new-calidus-pool-key-for-spos-and-services-interacting-with-pools/143812/27
-
-## Config file behavior
-
-The config file path defaults to `${INSTALL_DIR}/config.json` (installer default install dir: `/opt/cardano/openblockperf/config.json`).
-
-When a new config file is written, the installer sets:
-
-- `api_key` (if provided)
-- `network`
-- `log_level` (default `WARNING`; valid values: `DEBUG`, `INFO`, `WARNING`, `ERROR`, `EXCEPTION`)
-- `node_name`
-- `node_config` (path to cardano-node `config.json`)
-- `node_unit_name` (used to select the cardano-node stream in journald or logfile mode)
-- `tracer_log_file` (optional; if set, read tracer JSON from this file and follow rotations)
-- `local_addr` (default `0.0.0.0`)
-- `local_port` (default `3001`)
-
-Optional keys you can add by hand (not written by the installer).
-All of these also accept matching `OPENBLOCKPERF_*` environment variables.
-
-**API discovery and HTTP:**
-
-- `api_srv` (default `_obpf._tcp.network.cardano.org`) DNS SRV name used to
-  discover API edges
-- `api_url` skip SRV discovery and use a full API base URL (for example a
-  local backend)
-- `api_request_timeout_ms` (default `8000`) HTTP timeout per API request in
-  milliseconds (submit, registration, health probes)
-- `api_request_retries` (default `2`) extra retries on the same host after a
-  timeout or connection error; after those fail, service mode fails over to
-  the next ranked edge
-
-**Privacy:**
-
-- `obfuscate_ips` (default `[]`) extra IP addresses that must never be sent to
-  the backend. Private, loopback, and link-local addresses are always
-  obfuscated to `0.0.0.0` without listing them here.
-
-**Sync gate (EKG):**
-
-- `ekg_url` (default `http://localhost:12798/metrics`) EKG metrics endpoint
-  used to decide whether the node is synced
-- `sync_check_enabled` (default `true`) when `true`, the client waits until
-  sync progress reaches the threshold before submitting samples
-- `sync_check_interval` (default `15`) seconds between sync polls
-- `sync_check_threshold` (default `99.9`) minimum replay progress percent to
-  treat the node as synced
-
-**Sampling cadence:**
-
-- `block_sample_check_interval` (default `2`) seconds between checks for
-  complete block-sample groups
-- `min_age` (default `10`) seconds a complete sample group must age before
-  submit
-- `peer_count_stats_interval` (default `300`) seconds between `peerCountStats`
-  log lines; `0` disables them
-
-The client resolves SRV targets as FQDNs and calls
-`https://{fqdn}:{port}/{network}/api/v0/...`. `blockperf run` ranks healthy
-edges by RTT; `register-ip` / `register-calidus` probe health, shuffle healthy
-edges, and fail over on transport errors or HTTP 5xx.
-Always pass `--config` before those subcommands so the installed config file
-is loaded:
-
-```bash
-<INSTALL_DIR>/venv/bin/blockperf --config ${INSTALL_DIR}/config.json register-ip
-```
-
-When the config file already exists:
-
-- Interactive mode (without `--yes`): asks whether to keep or replace.
-- Non-interactive (`--yes` or no TTY): renames existing file to:
-  - `config-YYYY-MM-DD_HH-MM.backup.json`
-  - falls back to seconds suffix if needed
-  - then writes a fresh config file.
-
-If you choose to keep the existing config file, update these keys manually as needed:
-
-- `network`
-- `node_name`
-- `node_config`
-- `node_unit_name`
-- `tracer_log_file`
-- `api_srv` / `api_url` (if you override backend discovery)
-
-## Reliability behavior
-
-- Installer uses strict shell settings (`set -euo pipefail`).
-- On install failures, it prints the failing command and attempts limited rollback of artifacts created in the current run.
-- If `pip install` fails, it prints a verbose retry command.
-- If service start fails, it prints `systemctl` error output.
-
-## Operational commands
-
-After install:
-
-```bash
-sudo systemctl start openblockperf.service
-sudo systemctl status openblockperf.service
-sudo journalctl -fu openblockperf.service
-```
-
-## Maintainer validation
-
-Run shellcheck during development:
-
-```bash
-shellcheck blockperf-install.sh
-```
-
+`doctor`, `init`, and other CLI commands print a banner when a newer stable
+release exists. The `run` service logs the same notice periodically with
+`################` fences in the journal.
