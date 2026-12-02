@@ -9,6 +9,7 @@ use openblockperf::config::{env_filter_for_settings, load_settings, CliOverrides
 use openblockperf::doctor::{default_service_config_path, run_doctor, DoctorOptions};
 use openblockperf::init_cmd::{run_init, InitOptions};
 use openblockperf::install_paths::{BinaryProvenance, InstallLayout, DEFAULT_INSTALL_DIR};
+use openblockperf::release_check::print_cli_update_banner;
 use openblockperf::update_cmd::{run_update, UpdateOptions};
 use std::path::PathBuf;
 use tracing::info;
@@ -121,6 +122,9 @@ enum Commands {
         local_artifact_dir: Option<PathBuf>,
         #[arg(long)]
         allow_replace_local: bool,
+        /// Allow installing a -beta / GitHub prerelease
+        #[arg(long)]
+        allow_beta: bool,
     },
     /// Register via Calidus challenge signing
     RegisterCalidus {
@@ -174,6 +178,7 @@ async fn main() -> Result<()> {
             version,
             local_artifact_dir,
             allow_replace_local,
+            allow_beta,
         } => {
             // Lightweight default filter for update path (no config required).
             let _ = tracing_subscriber::fmt()
@@ -186,12 +191,18 @@ async fn main() -> Result<()> {
                 version: version.clone(),
                 local_artifact_dir: local_artifact_dir.clone(),
                 allow_replace_local: *allow_replace_local,
+                allow_beta: *allow_beta,
                 github_repo: "cardano-foundation/openblockperf".into(),
                 skip_version_smoke: false,
             })
             .await;
         }
         _ => {}
+    }
+
+    // Best-effort update banner on interactive CLI commands (not on `run`).
+    if !matches!(cli.command, Commands::Run { .. } | Commands::Version) {
+        print_cli_update_banner().await;
     }
 
     let (node_unit_name, tracer_log_file, node_kind, logfile_host_filter, node_systemd_unit) =

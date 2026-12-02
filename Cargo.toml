@@ -1,6 +1,6 @@
 [package]
 name = "openblockperf"
-version = "3.0.261202"
+version = "3.11.261202"
 edition = "2021"
 description = "OpenBlockPerf client: Cardano relay telemetry collector"
 license = "Apache-2.0"

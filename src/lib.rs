@@ -24,6 +24,7 @@ pub mod node_version;
 pub mod sysstats;
 pub mod peer;
 pub mod peer_tracker;
+pub mod release_check;
 pub mod update_cmd;
 
 pub use config::AppSettings;

@@ -73,13 +73,18 @@ Registration: run `blockperf register-ip` or `register-calidus` when needed.
 ```bash
 blockperf update --check
 sudo blockperf update --yes
-sudo blockperf update --yes --version 3.0.261202
+sudo blockperf update --yes --version 3.11.261202
+sudo blockperf update --yes --allow-beta
 sudo blockperf update --yes --local-artifact-dir ./dist --allow-replace-local
 ```
 
-Official GitHub Releases are the default. Provenance is recorded under
+Official GitHub Releases (musl) are the default; latest **stable** only unless
+`--allow-beta`. Provenance is recorded under
 `${INSTALL_DIR}/install-provenance.json`. Concurrent updates are serialized;
 the previous binary is kept as `bin/blockperf.prev`.
+
+`doctor` / `init` / other CLI commands print a banner when a newer stable
+exists. The `run` service logs the same notice about every six hours.
 
 ### Optional timer (off by default)
 

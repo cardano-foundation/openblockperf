@@ -4,6 +4,9 @@ use crate::app::CLIENT_VERSION;
 use crate::install_paths::{
     verify_sha256sums, BinaryProvenance, InstallLayout, InstallProvenance, UpdateLock,
 };
+use crate::release_check::{
+    archive_name_for_tag, check_github_releases, ParsedVersion, GITHUB_REPO,
+};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 use std::fs;
@@ -11,7 +14,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-const GITHUB_REPO: &str = "cardano-foundation/openblockperf";
 const STALE_LOCK: Duration = Duration::from_secs(3600);
 
 #[derive(Debug, Clone)]
@@ -22,6 +24,8 @@ pub struct UpdateOptions {
     pub version: Option<String>,
     pub local_artifact_dir: Option<PathBuf>,
     pub allow_replace_local: bool,
+    /// Allow selecting / installing a `-beta` / prerelease tag.
+    pub allow_beta: bool,
     pub github_repo: String,
     /// Skip `blockperf version` smoke (unit tests with stub binaries).
     pub skip_version_smoke: bool,
@@ -36,6 +40,7 @@ impl Default for UpdateOptions {
             version: None,
             local_artifact_dir: None,
             allow_replace_local: false,
+            allow_beta: false,
             github_repo: GITHUB_REPO.into(),
             skip_version_smoke: false,
         }
@@ -46,6 +51,8 @@ impl Default for UpdateOptions {
 struct GhRelease {
     tag_name: String,
     body: Option<String>,
+    draft: Option<bool>,
+    prerelease: Option<bool>,
     assets: Vec<GhAsset>,
 }
 
@@ -59,6 +66,25 @@ pub async fn run_update(opts: UpdateOptions) -> Result<()> {
     let layout = InstallLayout::from_install_dir(&opts.install_dir);
     let current = layout.read_provenance()?;
     let running = service_is_active()?;
+
+    if opts.check_only && opts.version.is_none() && opts.local_artifact_dir.is_none() {
+        let notice = check_github_releases(&opts.github_repo).await?;
+        println!("Running binary version: {CLIENT_VERSION}");
+        println!("Installed version (provenance): {}", describe_prov(&current));
+        println!(
+            "Latest stable: {}",
+            notice.latest_stable.as_deref().unwrap_or("(none found)")
+        );
+        if let Some(b) = &notice.latest_beta {
+            println!("Latest beta:   {b}");
+        }
+        if let Some(banner) = notice.banner_lines() {
+            println!("{banner}");
+        } else {
+            println!("check-only: already on newest known stable (or none newer)");
+        }
+        return Ok(());
+    }
 
     let candidate = if let Some(dir) = &opts.local_artifact_dir {
         resolve_local_candidate(dir)?
@@ -214,34 +240,85 @@ async fn resolve_github_candidate(opts: &UpdateOptions) -> Result<Candidate> {
     let client = reqwest::Client::builder()
         .user_agent(format!("openblockperf/{CLIENT_VERSION}"))
         .build()?;
-    let url = if let Some(v) = &opts.version {
+
+    let (tag, release) = if let Some(v) = &opts.version {
         let tag = if v.starts_with('v') {
             v.clone()
         } else {
             format!("v{v}")
         };
-        format!(
+        let parsed = ParsedVersion::parse(&tag)
+            .ok_or_else(|| anyhow!("invalid version/tag {tag}"))?;
+        if !parsed.is_stable() && !opts.allow_beta {
+            bail!("refusing beta/pre-release {tag}; pass --allow-beta to install it");
+        }
+        let url = format!(
             "https://api.github.com/repos/{}/releases/tags/{}",
             opts.github_repo, tag
-        )
+        );
+        let release: GhRelease = client
+            .get(&url)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await
+            .with_context(|| format!("fetch release metadata from {url}"))?;
+        (tag, release)
     } else {
-        format!(
-            "https://api.github.com/repos/{}/releases/latest",
-            opts.github_repo
-        )
+        // Prefer GitHub "latest" (stable). With --allow-beta, pick newest
+        // including prereleases via the releases list.
+        if opts.allow_beta {
+            let notice = check_github_releases(&opts.github_repo).await?;
+            let ver = notice
+                .latest_beta
+                .or(notice.latest_stable)
+                .ok_or_else(|| anyhow!("no GitHub releases found"))?;
+            let tag = format!("v{ver}");
+            let url = format!(
+                "https://api.github.com/repos/{}/releases/tags/{}",
+                opts.github_repo, tag
+            );
+            let release: GhRelease = client
+                .get(&url)
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await
+                .with_context(|| format!("fetch release metadata from {url}"))?;
+            (tag, release)
+        } else {
+            let url = format!(
+                "https://api.github.com/repos/{}/releases/latest",
+                opts.github_repo
+            );
+            let release: GhRelease = client
+                .get(&url)
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await
+                .with_context(|| format!("fetch release metadata from {url}"))?;
+            let tag = release.tag_name.clone();
+            let parsed = ParsedVersion::parse(&tag)
+                .ok_or_else(|| anyhow!("unrecognized latest tag {tag}"))?;
+            if !parsed.is_stable() {
+                bail!("latest release {tag} is not stable; pass --allow-beta or --version");
+            }
+            (tag, release)
+        }
     };
-    let release: GhRelease = client
-        .get(&url)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await
-        .with_context(|| format!("fetch release metadata from {url}"))?;
 
-    let arch = detect_arch()?;
-    let tag = release.tag_name.clone();
-    let archive_name = format!("blockperf-{tag}-{arch}.tar.gz");
+    if release.draft.unwrap_or(false) {
+        bail!("refusing draft release {tag}");
+    }
+    if release.prerelease.unwrap_or(false) && !opts.allow_beta {
+        bail!("refusing prerelease {tag}; pass --allow-beta");
+    }
+
+    let archive_name = archive_name_for_tag(&tag)?;
     let asset = release
         .assets
         .iter()
@@ -253,9 +330,7 @@ async fn resolve_github_candidate(opts: &UpdateOptions) -> Result<Candidate> {
         .find(|a| a.name == "SHA256SUMS")
         .ok_or_else(|| anyhow!("release {tag} has no SHA256SUMS"))?;
 
-    let stage = opts
-        .install_dir
-        .join(".update-download");
+    let stage = opts.install_dir.join(".update-download");
     if stage.exists() {
         fs::remove_dir_all(&stage)?;
     }
@@ -313,15 +388,6 @@ async fn download(client: &reqwest::Client, url: &str, dest: &Path) -> Result<()
     let bytes = client.get(url).send().await?.error_for_status()?.bytes().await?;
     fs::write(dest, &bytes).with_context(|| format!("write {}", dest.display()))?;
     Ok(())
-}
-
-fn detect_arch() -> Result<&'static str> {
-    let m = std::env::consts::ARCH;
-    match m {
-        "x86_64" => Ok("x86_64-unknown-linux-gnu"),
-        "aarch64" => Ok("aarch64-unknown-linux-gnu"),
-        other => bail!("unsupported arch {other} (need x86_64 or aarch64)"),
-    }
 }
 
 fn service_is_active() -> Result<bool> {
@@ -403,6 +469,7 @@ mod tests {
             version: None,
             local_artifact_dir: Some(arts),
             allow_replace_local: false,
+            allow_beta: false,
             github_repo: GITHUB_REPO.into(),
             skip_version_smoke: true,
         };

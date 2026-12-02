@@ -21,8 +21,8 @@ obp_detect_arch() {
     local m
     m="$(uname -m)"
     case "${m}" in
-        x86_64|amd64) echo "x86_64-unknown-linux-gnu" ;;
-        aarch64|arm64) echo "aarch64-unknown-linux-gnu" ;;
+        x86_64|amd64) echo "x86_64-unknown-linux-musl" ;;
+        aarch64|arm64) echo "aarch64-unknown-linux-musl" ;;
         *) die "Unsupported architecture: ${m} (need x86_64 or aarch64)" ;;
     esac
 }
@@ -31,9 +31,11 @@ obp_release_tag() {
     if [[ -n "${RELEASE_VERSION}" ]]; then
         echo "v${RELEASE_VERSION#v}"
     else
-        # Latest published release tag (maintainers cut the first tag).
-        curl -fsSL "https://api.github.com/repos/${GITHUB_REPO}/releases/latest" \
-            | jq -r '.tag_name // empty'
+        # Follow /releases/latest redirect; no jq required.
+        local effective
+        effective="$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
+            "https://github.com/${GITHUB_REPO}/releases/latest")"
+        echo "${effective##*/}"
     fi
 }
 

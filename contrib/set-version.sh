@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# Stamp Cargo package version as MAJOR.MINOR.YYMMDD (UTC date patch).
+# Stamp Cargo package version as MAJOR.MINOR.YYMMDD[-pre] (UTC date patch).
 #
 # Usage:
-#   ./contrib/set-version.sh              # today UTC → e.g. 3.0.261202
+#   ./contrib/set-version.sh              # today UTC → e.g. 3.11.261202
 #   ./contrib/set-version.sh --date 261203
-#   ./contrib/set-version.sh --from-tag v3.0.261202
+#   ./contrib/set-version.sh --from-tag v3.11.261202
+#   ./contrib/set-version.sh --from-tag v3.12.270315-beta
 #   ./contrib/set-version.sh --print      # print version only (no write)
 #   ./contrib/set-version.sh --print-date # print YYMMDD only
 #
-# MAJOR.MINOR are taken from the current Cargo.toml version (patch ignored).
+# MAJOR.MINOR are taken from the current Cargo.toml version (patch/pre ignored),
+# unless --from-tag supplies a full tag (series must still match Cargo.toml).
 
 set -euo pipefail
 
@@ -22,10 +24,12 @@ read_cargo_version() {
   sed -nE 's/^version = "([^"]+)".*/\1/p' "${CARGO_TOML}" | head -n1
 }
 
+# Strip optional -pre; return MAJOR.MINOR from MAJOR.MINOR.PATCH[-pre]
 major_minor_of() {
-  local v="$1"
-  [[ "$v" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] \
-    || die "expected MAJOR.MINOR.PATCH, got: $v"
+  local v="$1" base
+  base="${v%%-*}"
+  [[ "$base" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] \
+    || die "expected MAJOR.MINOR.PATCH[-pre], got: $v"
   echo "${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
 }
 
@@ -38,9 +42,22 @@ validate_yymmdd() {
   [[ "$d" =~ ^[0-9]{6}$ ]] || die "date patch must be YYMMDD (6 digits), got: $d"
 }
 
+# Parse vMAJOR.MINOR.YYMMDD[-pre] → prints: SERIES DATE_PATCH PRE
+parse_tag() {
+  local raw="${1#v}"
+  if [[ "$raw" =~ ^([0-9]+)\.([0-9]+)\.([0-9]{6})(-[A-Za-z0-9.]+)?$ ]]; then
+    echo "${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+    echo "${BASH_REMATCH[3]}"
+    echo "${BASH_REMATCH[4]#\-}"
+  else
+    die "tag must be vMAJOR.MINOR.YYMMDD[-pre], got: $1"
+  fi
+}
+
 MODE="stamp"
 DATE_PATCH=""
 FROM_TAG=""
+PRE_RELEASE=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -52,12 +69,12 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --from-tag)
-      [[ $# -ge 2 ]] || die "--from-tag requires vMAJOR.MINOR.YYMMDD"
+      [[ $# -ge 2 ]] || die "--from-tag requires vMAJOR.MINOR.YYMMDD[-pre]"
       FROM_TAG="$2"
       shift 2
       ;;
     -h|--help)
-      sed -n '2,12p' "$0"
+      sed -n '2,14p' "$0"
       exit 0
       ;;
     *)
@@ -71,11 +88,10 @@ CURRENT="$(read_cargo_version)"
 SERIES="$(major_minor_of "$CURRENT")"
 
 if [[ -n "$FROM_TAG" ]]; then
-  TAG="${FROM_TAG#v}"
-  [[ "$TAG" =~ ^([0-9]+)\.([0-9]+)\.([0-9]{6})$ ]] \
-    || die "tag must be vMAJOR.MINOR.YYMMDD, got: $FROM_TAG"
-  SERIES="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
-  DATE_PATCH="${BASH_REMATCH[3]}"
+  mapfile -t PARSED < <(parse_tag "$FROM_TAG")
+  SERIES="${PARSED[0]}"
+  DATE_PATCH="${PARSED[1]}"
+  PRE_RELEASE="${PARSED[2]:-}"
   CURRENT_SERIES="$(major_minor_of "$CURRENT")"
   [[ "$SERIES" == "$CURRENT_SERIES" ]] \
     || die "tag series $SERIES does not match Cargo.toml series $CURRENT_SERIES"
@@ -87,6 +103,9 @@ fi
 validate_yymmdd "$DATE_PATCH"
 
 NEW_VERSION="${SERIES}.${DATE_PATCH}"
+if [[ -n "$PRE_RELEASE" ]]; then
+  NEW_VERSION="${NEW_VERSION}-${PRE_RELEASE}"
+fi
 
 if [[ "$MODE" == "print-date" ]]; then
   echo "$DATE_PATCH"
@@ -98,7 +117,6 @@ if [[ "$MODE" == "print" ]]; then
   exit 0
 fi
 
-# Cargo.toml [package] version (first occurrence only).
 python3 - "$CARGO_TOML" "$NEW_VERSION" <<'PY'
 import pathlib, re, sys
 path = pathlib.Path(sys.argv[1])
@@ -115,7 +133,6 @@ if n != 1:
 path.write_text(out)
 PY
 
-# Cargo.lock root package version for openblockperf.
 if [[ -f "$CARGO_LOCK" ]]; then
   python3 - "$CARGO_LOCK" "$NEW_VERSION" <<'PY'
 import pathlib, re, sys

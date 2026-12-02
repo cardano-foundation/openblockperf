@@ -9,8 +9,8 @@
 3. Existing PyPI releases stay historical. Do not `pip install openblockperf`
    for new deployments.
 4. Crate/product series is **3.0**; release patches are UTC **YYMMDD**
-   (`3.0.261202`). See [versioning.md](versioning.md). Maintainers cut a
-   public `v3.0.YYMMDD` tag after Linux field evidence and review.
+   (`3.11.261202`). See [versioning.md](versioning.md). Maintainers cut a
+   public `v3.11.YYMMDD` musl tag on GitHub Releases.
 
 ## Fresh install
 
@@ -25,8 +25,8 @@ sudo ./blockperf-install.sh
 # Amaru: add --node-kind amaru (or use blockperf-install-amaru.sh)
 ```
 
-Pin a release: `RELEASE_VERSION=3.0.YYMMDD sudo -E bash blockperf-install.sh --yes ...`
-(Only after maintainers publish that tag. Until then use `LOCAL_BINARY`.)
+Pin a release: `RELEASE_VERSION=3.11.261202 sudo -E bash blockperf-install.sh --yes ...`
+(After the tag exists on GitHub Releases. Until then use `LOCAL_BINARY`.)
 
 Local binary (dev host):
 

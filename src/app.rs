@@ -12,6 +12,9 @@ use crate::logreader::{make_log_reader, NodeLogReader};
 use crate::node_logging::{assess_lines, StartupContext};
 use crate::node_version::resolve_node_version;
 use crate::peer_tracker::PeerTracker;
+use crate::release_check::{
+    check_default_repo, log_service_update_banner, DEFAULT_CHECK_INTERVAL_SECS,
+};
 use crate::sysstats;
 use anyhow::Result;
 use futures::StreamExt;
@@ -197,6 +200,11 @@ impl Blockperf {
             set.spawn(async move {
                 stats_loop(settings, startup_ctx, api, metrics, cancel).await
             });
+        }
+
+        {
+            let cancel = cancel.clone();
+            set.spawn(async move { update_check_loop(cancel).await });
         }
 
         if let Some(state) = metrics.clone() {
@@ -749,6 +757,25 @@ async fn refresh_api_endpoints(
         let mut api = api.lock().await;
         if let Err(e) = api.refresh_endpoints().await {
             warn!(error = %e, "endpoint refresh failed");
+        }
+    }
+}
+
+/// Periodic GitHub Releases check; logs a loud banner when a newer stable exists.
+async fn update_check_loop(cancel: CancellationToken) -> Result<()> {
+    let mut tick = interval(Duration::from_secs(DEFAULT_CHECK_INTERVAL_SECS));
+    // First tick fires immediately; that is intentional so operators see a
+    // notice soon after service start.
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => return Ok(()),
+            _ = tick.tick() => {}
+        }
+        match check_default_repo().await {
+            Ok(notice) => log_service_update_banner(&notice),
+            Err(e) => {
+                tracing::debug!(error = %e, "update check skipped");
+            }
         }
     }
 }
