@@ -9,6 +9,7 @@ nav:
   - Install (Haskell): blockperf-install.md
   - Install (Amaru): blockperf-install-amaru.md
   - Upgrade to Rust: upgrade-rust.md
+  - Versioning: versioning.md
   - CLI setup (doctor/init/update): blockperf-cli-setup.md
   - Manual install: blockperf-install-manual.md
   - Log Reader: logreader.md

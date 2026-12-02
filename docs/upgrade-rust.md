@@ -8,8 +8,9 @@
    Debian 12+ baseline) for `x86_64` and `aarch64`.
 3. Existing PyPI releases stay historical. Do not `pip install openblockperf`
    for new deployments.
-4. Crate/product version is **3.0.0**. Maintainers cut the first public
-   `v3.0.0` tag after Linux field evidence and review.
+4. Crate/product series is **3.0**; release patches are UTC **YYMMDD**
+   (`3.0.261202`). See [versioning.md](versioning.md). Maintainers cut a
+   public `v3.0.YYMMDD` tag after Linux field evidence and review.
 
 ## Fresh install
 
@@ -35,7 +36,7 @@ Pin a release: `RELEASE_VERSION=3.0.0 sudo -E bash blockperf-install.sh --yes ..
 Local binary (dev host):
 
 ```bash
-cargo build --release --locked
+./contrib/build-release.sh
 sudo LOCAL_BINARY=./target/release/blockperf ./blockperf-install.sh --reinstall
 # or: sudo ./target/release/blockperf init --yes --local-build ...
 ```
