@@ -118,13 +118,16 @@ fn parse_kb_field(rest: &str) -> Option<u64> {
     rest.split_whitespace().next()?.parse().ok()
 }
 
-pub fn read_proc_meminfo() -> Result<(
+/// MemTotal, MemFree, MemAvailable, SwapTotal, SwapFree (kB).
+type ProcMeminfo = (
     Option<u64>,
     Option<u64>,
     Option<u64>,
     Option<u64>,
     Option<u64>,
-)> {
+);
+
+pub fn read_proc_meminfo() -> Result<ProcMeminfo> {
     let text = fs::read_to_string("/proc/meminfo").context("read /proc/meminfo")?;
     let mut total = None;
     let mut free = None;
@@ -503,9 +506,11 @@ mod tests {
 
     #[test]
     fn startup_context_merges_into_snapshots() {
-        let mut settings = AppSettings::default();
-        settings.node_name = "t".into();
-        settings.node_kind = "amaru".into();
+        let settings = AppSettings {
+            node_name: "t".into(),
+            node_kind: "amaru".into(),
+            ..Default::default()
+        };
         let disk = Path::new("/");
         let mut host = collect_host_stats(&settings, disk).unwrap();
         let mut node = NodeStatsSnapshot {

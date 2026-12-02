@@ -160,6 +160,7 @@ impl PeerTracker {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn open_handshake(
         &mut self,
         local_addr: &str,
@@ -343,12 +344,13 @@ impl PeerTracker {
                 last_signal: s.last_signal.unwrap_or(s.opened_at),
             })
             .collect();
-        rows.sort_by(|a, b| a.opened_at.cmp(&b.opened_at));
+        rows.sort_by_key(|a| a.opened_at);
         rows
     }
 
     /// Refresh last_signal on open sessions for this IP (header/body).
     /// Set outbound track without a PeerEvent (Amaru local_use mapping).
+    #[allow(clippy::too_many_arguments)]
     pub fn set_outbound_temperature(
         &mut self,
         local_addr: &str,
@@ -407,6 +409,7 @@ impl PeerTracker {
     }
 
     /// Close an open session by connection endpoints (Amaru die lines).
+    #[allow(clippy::too_many_arguments)]
     pub fn close_connection(
         &mut self,
         local_addr: &str,
@@ -881,6 +884,7 @@ impl PeerTracker {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn report(
         &self,
         session: &PeerSession,

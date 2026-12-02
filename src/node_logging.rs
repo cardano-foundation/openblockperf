@@ -416,9 +416,10 @@ mod tests {
     use serde_json::json;
 
     fn amaru_settings() -> AppSettings {
-        let mut s = AppSettings::default();
-        s.node_kind = "amaru".into();
-        s
+        AppSettings {
+            node_kind: "amaru".into(),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -504,8 +505,10 @@ mod tests {
 
     #[test]
     fn assess_haskell_startup_version() {
-        let mut s = AppSettings::default();
-        s.node_kind = "haskell".into();
+        let s = AppSettings {
+            node_kind: "haskell".into(),
+            ..Default::default()
+        };
         let lines = vec![
             json!({
                 "at":"2026-01-01T00:00:00Z",

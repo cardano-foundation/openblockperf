@@ -82,14 +82,15 @@ mod tests {
     }
 
     fn settings_for(base: &str) -> AppSettings {
-        let mut s = AppSettings::default();
-        s.api_url = Some(base.trim_end_matches('/').to_string());
-        s.api_key = Some("test-key".into());
-        s.sync_check_enabled = false;
-        s.node_name = "phase2-test".into();
-        s.min_age = 0;
-        s.block_sample_check_interval = 1;
-        s
+        AppSettings {
+            api_url: Some(base.trim_end_matches('/').to_string()),
+            api_key: Some("test-key".into()),
+            sync_check_enabled: false,
+            node_name: "phase2-test".into(),
+            min_age: 0,
+            block_sample_check_interval: 1,
+            ..Default::default()
+        }
     }
 
     #[tokio::test]

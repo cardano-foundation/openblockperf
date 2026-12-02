@@ -282,13 +282,13 @@ impl AmaruPeerBridge {
         let (local_addr, local_port) = self.local_endpoints();
         let key = Self::peer_key(&remote_addr, remote_port);
 
-        if is_child_died_msg(&action.ns) && action.child.as_deref() == Some("Handshake") {
-            if tracker
+        if is_child_died_msg(&action.ns)
+            && action.child.as_deref() == Some("Handshake")
+            && tracker
                 .find_open(&local_addr, local_port, &remote_addr, remote_port)
                 .is_none()
-            {
-                return vec![];
-            }
+        {
+            return vec![];
         }
 
         if action

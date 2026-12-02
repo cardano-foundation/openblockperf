@@ -269,13 +269,15 @@ mod tests {
 
     #[test]
     fn is_ok_bounds_with_aligned_slot_time() {
-        let mut settings = AppSettings::default();
         // Force slot_time near the header timestamp so deltas stay in range.
         // header at ~ 2025-09-12T16:51:39, slot 91039899
         // starttime = header_unix - slot
-        settings.network = crate::config::Network::Mainnet;
         // Patch via a local group after header: we recompute by using Preview
         // starttime won't help; instead inject by constructing sample math.
+        let settings = AppSettings {
+            network: crate::config::Network::Mainnet,
+            ..Default::default()
+        };
         let hash = "9d096f3fbe809021bcb78d6391751bf2725787380ea367bbe2fb93634ac613b1";
         let mut group = BlockSampleGroup::new(hash.into(), settings);
         for name in [

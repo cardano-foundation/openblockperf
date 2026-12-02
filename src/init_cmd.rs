@@ -761,11 +761,14 @@ mod tests {
     async fn init_dry_run_writes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let install = dir.path().join("opt");
-        let mut settings = AppSettings::default();
-        settings.node_kind = "haskell".into();
-        settings.node_systemd_unit = "cardano-node.service".into();
-        settings.tracer_log_file = Some(dir.path().join("empty.json"));
-        fs::write(settings.tracer_log_file.as_ref().unwrap(), b"").unwrap();
+        let log = dir.path().join("empty.json");
+        fs::write(&log, b"").unwrap();
+        let settings = AppSettings {
+            node_kind: "haskell".into(),
+            node_systemd_unit: "cardano-node.service".into(),
+            tracer_log_file: Some(log),
+            ..Default::default()
+        };
         let opts = InitOptions {
             install_dir: install.clone(),
             yes: true,
@@ -784,13 +787,15 @@ mod tests {
     async fn init_apply_writes_config_and_provenance() {
         let dir = tempfile::tempdir().unwrap();
         let install = dir.path().join("opt");
-        let mut settings = AppSettings::default();
-        settings.node_kind = "amaru".into();
-        settings.sync_check_enabled = false;
-        settings.api_key = Some("keep-me".into());
         let log = dir.path().join("a.json");
         fs::write(&log, b"").unwrap();
-        settings.tracer_log_file = Some(log);
+        let settings = AppSettings {
+            node_kind: "amaru".into(),
+            sync_check_enabled: false,
+            api_key: Some("keep-me".into()),
+            tracer_log_file: Some(log),
+            ..Default::default()
+        };
 
         let layout = InstallLayout::from_install_dir(&install);
         fs::create_dir_all(&layout.install_dir).unwrap();
@@ -822,8 +827,10 @@ mod tests {
     fn service_unit_includes_after_and_partof() {
         let dir = tempfile::tempdir().unwrap();
         let layout = InstallLayout::from_install_dir(dir.path());
-        let mut settings = AppSettings::default();
-        settings.node_systemd_unit = "cardano-node.service".into();
+        let settings = AppSettings {
+            node_systemd_unit: "cardano-node.service".into(),
+            ..Default::default()
+        };
         let body = render_service_unit(&layout, &InitOptions::default(), &settings).unwrap();
         assert!(body.contains("After=cardano-node.service"));
         assert!(body.contains("PartOf=cardano-node.service"));

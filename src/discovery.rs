@@ -245,8 +245,10 @@ mod tests {
 
     #[tokio::test]
     async fn explicit_api_url_override_skips_srv() {
-        let mut settings = AppSettings::default();
-        settings.api_url = Some("https://staging.example.test/mainnet/api/v0".into());
+        let settings = AppSettings {
+            api_url: Some("https://staging.example.test/mainnet/api/v0".into()),
+            ..Default::default()
+        };
         let endpoints = discover_endpoints(&settings).await.unwrap();
         assert_eq!(endpoints.len(), 1);
         assert_eq!(

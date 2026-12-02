@@ -364,13 +364,10 @@ fn analyze_lines(settings: &AppSettings, lines: &[Value], report: &mut DoctorRep
             continue;
         }
 
-        match parse_event(raw) {
-            Ok(ev) => {
-                count_parsed(&ev, &mut report.signals);
-                apply_peer_haskell(&mut tracker, &ev, &mut report.signals);
-                apply_to_groups(settings, &mut groups, ev, &mut report.complete_sample);
-            }
-            Err(_) => {}
+        if let Ok(ev) = parse_event(raw) {
+            count_parsed(&ev, &mut report.signals);
+            apply_peer_haskell(&mut tracker, &ev, &mut report.signals);
+            apply_to_groups(settings, &mut groups, ev, &mut report.complete_sample);
         }
     }
 
@@ -545,13 +542,14 @@ mod tests {
     use crate::testdata_dir;
 
     fn base_settings() -> AppSettings {
-        let mut s = AppSettings::default();
-        s.sync_check_enabled = false;
-        s.min_age = 0;
-        s.network = crate::config::Network::Mainnet;
-        s.local_addr = "198.51.100.10".into();
-        s.local_port = 3001;
-        s
+        AppSettings {
+            sync_check_enabled: false,
+            min_age: 0,
+            network: crate::config::Network::Mainnet,
+            local_addr: "198.51.100.10".into(),
+            local_port: 3001,
+            ..Default::default()
+        }
     }
 
     #[tokio::test]

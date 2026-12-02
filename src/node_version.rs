@@ -167,9 +167,11 @@ mod tests {
 
     #[test]
     fn primary_unit_prefers_systemd_unit() {
-        let mut s = AppSettings::default();
-        s.node_systemd_unit = "amaru.service".into();
-        s.node_unit_name = "other.service".into();
+        let s = AppSettings {
+            node_systemd_unit: "amaru.service".into(),
+            node_unit_name: "other.service".into(),
+            ..Default::default()
+        };
         assert_eq!(primary_unit(&s), "amaru.service");
     }
 }
