@@ -70,7 +70,10 @@ pub async fn run_update(opts: UpdateOptions) -> Result<()> {
     if opts.check_only && opts.version.is_none() && opts.local_artifact_dir.is_none() {
         let notice = check_github_releases(&opts.github_repo).await?;
         println!("Running binary version: {CLIENT_VERSION}");
-        println!("Installed version (provenance): {}", describe_prov(&current));
+        println!(
+            "Installed version (provenance): {}",
+            describe_prov(&current)
+        );
         println!(
             "Latest stable: {}",
             notice.latest_stable.as_deref().unwrap_or("(none found)")
@@ -92,7 +95,10 @@ pub async fn run_update(opts: UpdateOptions) -> Result<()> {
         resolve_github_candidate(&opts).await?
     };
 
-    println!("Installed version (provenance): {}", describe_prov(&current));
+    println!(
+        "Installed version (provenance): {}",
+        describe_prov(&current)
+    );
     println!("Running binary version: {CLIENT_VERSION}");
     println!(
         "Candidate: {} ({})",
@@ -247,8 +253,8 @@ async fn resolve_github_candidate(opts: &UpdateOptions) -> Result<Candidate> {
         } else {
             format!("v{v}")
         };
-        let parsed = ParsedVersion::parse(&tag)
-            .ok_or_else(|| anyhow!("invalid version/tag {tag}"))?;
+        let parsed =
+            ParsedVersion::parse(&tag).ok_or_else(|| anyhow!("invalid version/tag {tag}"))?;
         if !parsed.is_stable() && !opts.allow_beta {
             bail!("refusing beta/pre-release {tag}; pass --allow-beta to install it");
         }
@@ -336,8 +342,18 @@ async fn resolve_github_candidate(opts: &UpdateOptions) -> Result<Candidate> {
     }
     fs::create_dir_all(&stage)?;
 
-    download(&client, &asset.browser_download_url, &stage.join(&archive_name)).await?;
-    download(&client, &sums.browser_download_url, &stage.join("SHA256SUMS")).await?;
+    download(
+        &client,
+        &asset.browser_download_url,
+        &stage.join(&archive_name),
+    )
+    .await?;
+    download(
+        &client,
+        &sums.browser_download_url,
+        &stage.join("SHA256SUMS"),
+    )
+    .await?;
     verify_sha256sums(&stage, &archive_name)?;
 
     let version = tag.trim_start_matches('v').to_string();
@@ -385,7 +401,13 @@ fn stage_binary(candidate: &Candidate, stage: &Path) -> Result<PathBuf> {
 }
 
 async fn download(client: &reqwest::Client, url: &str, dest: &Path) -> Result<()> {
-    let bytes = client.get(url).send().await?.error_for_status()?.bytes().await?;
+    let bytes = client
+        .get(url)
+        .send()
+        .await?
+        .error_for_status()?
+        .bytes()
+        .await?;
     fs::write(dest, &bytes).with_context(|| format!("write {}", dest.display()))?;
     Ok(())
 }
@@ -401,9 +423,7 @@ fn service_is_active() -> Result<bool> {
 }
 
 fn restart_and_verify(layout: &InstallLayout) -> Result<()> {
-    let _ = Command::new("systemctl")
-        .args(["daemon-reload"])
-        .status();
+    let _ = Command::new("systemctl").args(["daemon-reload"]).status();
     let status = Command::new("systemctl")
         .args(["restart", "openblockperf.service"])
         .status()

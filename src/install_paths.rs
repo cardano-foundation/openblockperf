@@ -64,7 +64,9 @@ impl InstallLayout {
         let service_file = std::env::var_os("OPENBLOCKPERF_SERVICE_FILE")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(format!("/etc/systemd/system/{DEFAULT_SERVICE_NAME}")));
+            .unwrap_or_else(|| {
+                PathBuf::from(format!("/etc/systemd/system/{DEFAULT_SERVICE_NAME}"))
+            });
         let prev_service_file = {
             let mut p = service_file.clone().into_os_string();
             p.push(".prev");
@@ -179,7 +181,8 @@ pub fn sha256_file(path: &Path) -> Result<String> {
 
 pub fn verify_sha256sums(dir: &Path, archive_name: &str) -> Result<()> {
     let sums_path = dir.join("SHA256SUMS");
-    let raw = fs::read_to_string(&sums_path).with_context(|| format!("read {}", sums_path.display()))?;
+    let raw =
+        fs::read_to_string(&sums_path).with_context(|| format!("read {}", sums_path.display()))?;
     let mut expected = None;
     for line in raw.lines() {
         let line = line.trim();

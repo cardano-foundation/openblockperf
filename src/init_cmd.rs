@@ -242,8 +242,8 @@ fn apply_init_overrides(settings: &mut AppSettings, opts: &InitOptions) -> Resul
         settings.node_kind = k.clone();
     }
     if let Some(n) = &opts.network {
-        settings.network = Network::parse(n)
-            .ok_or_else(|| anyhow::anyhow!("invalid network {n}"))?;
+        settings.network =
+            Network::parse(n).ok_or_else(|| anyhow::anyhow!("invalid network {n}"))?;
     }
     if let Some(n) = &opts.node_name {
         if !n.trim().is_empty() {
@@ -334,9 +334,8 @@ fn run_interactive_wizard(settings: &mut AppSettings, opts: &InitOptions) -> Res
         let default = if !settings.node_systemd_unit.is_empty() {
             settings.node_systemd_unit.clone()
         } else {
-            pick_default_node_unit(settings.node_kind.as_str()).unwrap_or_else(|| {
-                guess_node_unit(settings.node_kind.as_str()).unwrap_or_default()
-            })
+            pick_default_node_unit(settings.node_kind.as_str())
+                .unwrap_or_else(|| guess_node_unit(settings.node_kind.as_str()).unwrap_or_default())
         };
         if !candidates.is_empty() {
             println!("discovered node systemd units:");
@@ -438,8 +437,8 @@ fn run_interactive_wizard(settings: &mut AppSettings, opts: &InitOptions) -> Res
     if opts.network.is_none() {
         let current = settings.network.as_str();
         let raw = prompt_line("Cardano network (mainnet|preprod|preview)", current)?;
-        settings.network = Network::parse(raw.trim())
-            .ok_or_else(|| anyhow::anyhow!("invalid network {raw}"))?;
+        settings.network =
+            Network::parse(raw.trim()).ok_or_else(|| anyhow::anyhow!("invalid network {raw}"))?;
     }
 
     // 5) Node name (operator label)
@@ -515,9 +514,7 @@ fn normalize_unit_name(raw: &str) -> String {
 }
 
 fn unit_exists(unit: &str) -> bool {
-    let output = Command::new("systemctl")
-        .args(["cat", unit])
-        .output();
+    let output = Command::new("systemctl").args(["cat", unit]).output();
     matches!(output, Ok(o) if o.status.success())
 }
 
@@ -778,7 +775,9 @@ mod tests {
             ..Default::default()
         };
         run_init(settings, opts).await.unwrap();
-        assert!(!InstallLayout::from_install_dir(&install).config_file.exists());
+        assert!(!InstallLayout::from_install_dir(&install)
+            .config_file
+            .exists());
     }
 
     #[tokio::test]
@@ -829,7 +828,10 @@ mod tests {
         assert!(body.contains("After=cardano-node.service"));
         assert!(body.contains("PartOf=cardano-node.service"));
         assert!(body.contains("After=network-online.target"));
-        assert!(body.contains(&format!("WorkingDirectory={}", layout.install_dir.display())));
+        assert!(body.contains(&format!(
+            "WorkingDirectory={}",
+            layout.install_dir.display()
+        )));
     }
 
     #[test]

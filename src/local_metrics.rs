@@ -334,8 +334,7 @@ async fn handle_connection(mut stream: TcpStream, state: SharedMetrics) -> Resul
             write_response(&mut stream, 200, "application/json", &body).await?;
         }
         _ => {
-            write_response(&mut stream, 404, "text/plain; charset=utf-8", "not found\n")
-                .await?;
+            write_response(&mut stream, 404, "text/plain; charset=utf-8", "not found\n").await?;
         }
     }
     Ok(())

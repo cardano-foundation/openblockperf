@@ -211,9 +211,7 @@ impl AppSettings {
             bail!("stats_interval_secs must be >= 1");
         }
         if self.client_edge_poll_interval_secs < CLIENT_EDGE_POLL_INTERVAL_MIN_SECS {
-            bail!(
-                "client_edge_poll_interval_secs must be >= {CLIENT_EDGE_POLL_INTERVAL_MIN_SECS}"
-            );
+            bail!("client_edge_poll_interval_secs must be >= {CLIENT_EDGE_POLL_INTERVAL_MIN_SECS}");
         }
         Ok(())
     }
@@ -232,9 +230,7 @@ pub fn normalize_log_level(raw: &str) -> Result<String> {
         "info" => Ok("info".into()),
         "debug" => Ok("debug".into()),
         "trace" => Ok("trace".into()),
-        other => bail!(
-            "log_level must be error|warn|info|debug|trace (got {other:?})"
-        ),
+        other => bail!("log_level must be error|warn|info|debug|trace (got {other:?})"),
     }
 }
 
@@ -245,8 +241,7 @@ pub fn env_filter_for_settings(log_level: &str) -> Result<tracing_subscriber::En
     let mut filter = EnvFilter::new("warn");
     if let Ok(rust_log) = std::env::var("RUST_LOG") {
         if !rust_log.trim().is_empty() {
-            filter = EnvFilter::try_new(rust_log)
-                .map_err(|e| anyhow!("invalid RUST_LOG: {e}"))?;
+            filter = EnvFilter::try_new(rust_log).map_err(|e| anyhow!("invalid RUST_LOG: {e}"))?;
         }
     }
     // Config is the final overwrite (global directive last).
@@ -569,10 +564,7 @@ fn merge_features(flags: &mut FeatureFlags, value: &serde_json::Value) -> Result
     if let Some(v) = obj.get("hoststats") {
         flags.hoststats = require_bool(v, "features.hoststats")?;
     }
-    if let Some(v) = obj
-        .get("peer_traceroute")
-        .or_else(|| obj.get("traceroute"))
-    {
+    if let Some(v) = obj.get("peer_traceroute").or_else(|| obj.get("traceroute")) {
         flags.peer_traceroute = require_bool(v, "features.peer_traceroute")?;
     }
     Ok(())
@@ -770,11 +762,7 @@ mod tests {
     fn client_edge_poll_interval_clamps_to_floor() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("poll.json");
-        std::fs::write(
-            &path,
-            r#"{"client_edge_poll_interval_secs": 10}"#,
-        )
-        .unwrap();
+        std::fs::write(&path, r#"{"client_edge_poll_interval_secs": 10}"#).unwrap();
         let settings = load_settings(Some(&path), CliOverrides::default()).unwrap();
         assert_eq!(
             settings.client_edge_poll_interval_secs,

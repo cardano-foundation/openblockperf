@@ -126,7 +126,10 @@ fn try_systemd_exec_version(unit: &str) -> Option<String> {
     // ExecStart={ path=/usr/bin/amaru ; argv[]=/usr/bin/amaru node run ; ... }
     let path = raw
         .split_whitespace()
-        .find_map(|tok| tok.strip_prefix("path=").map(|p| p.trim_end_matches(';').to_string()))
+        .find_map(|tok| {
+            tok.strip_prefix("path=")
+                .map(|p| p.trim_end_matches(';').to_string())
+        })
         .filter(|p| !p.is_empty())?;
     let v = run_version(PathBuf::from(&path).as_path())?;
     debug!(%path, %v, "node version from systemd ExecStart --version");

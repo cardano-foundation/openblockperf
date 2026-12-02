@@ -208,12 +208,7 @@ pub async fn collect_source_lines(
             let more = follow_file_json(&path, secs, max_lines.saturating_sub(lines.len())).await?;
             lines.extend(more);
         }
-        return Ok((
-            label,
-            EvidenceKind::Ok,
-            "file readable".into(),
-            lines,
-        ));
+        return Ok((label, EvidenceKind::Ok, "file readable".into(), lines));
     }
 
     let unit = settings.node_unit_name.clone();
@@ -285,7 +280,8 @@ async fn follow_file_json(path: &Path, secs: u64, budget: usize) -> Result<Vec<V
     let mut buf = String::new();
     while out.len() < budget && tokio::time::Instant::now() < deadline {
         buf.clear();
-        let read = tokio::time::timeout(Duration::from_millis(200), reader.read_line(&mut buf)).await;
+        let read =
+            tokio::time::timeout(Duration::from_millis(200), reader.read_line(&mut buf)).await;
         match read {
             Ok(Ok(0)) => tokio::time::sleep(Duration::from_millis(50)).await,
             Ok(Ok(_)) => {
@@ -339,8 +335,7 @@ fn analyze_lines(settings: &AppSettings, lines: &[Value], report: &mut DoctorRep
     let mut amaru = 0u64;
     let mut groups: HashMap<String, BlockSampleGroup> = HashMap::new();
     let mut tracker = PeerTracker::new(HashMap::new(), 0, 0);
-    let mut bridge =
-        AmaruPeerBridge::new(settings.local_addr.clone(), settings.local_port as i32);
+    let mut bridge = AmaruPeerBridge::new(settings.local_addr.clone(), settings.local_port as i32);
 
     for raw in lines {
         let amaru_msg = is_amaru_message(raw);
@@ -418,9 +413,8 @@ fn analyze_lines(settings: &AppSettings, lines: &[Value], report: &mut DoctorRep
         + report.signals.requests
         + report.signals.completes
         + report.signals.adopts;
-    let peers = report.signals.peer_open
-        + report.signals.peer_temperature
-        + report.signals.peer_close;
+    let peers =
+        report.signals.peer_open + report.signals.peer_temperature + report.signals.peer_close;
 
     if prop == 0 && peers == 0 && report.log_format != LogFormat::Unknown {
         report.findings.push(Finding {
@@ -602,7 +596,9 @@ mod tests {
         settings.local_addr = "0.0.0.0".into();
         settings.local_port = 3000;
         settings.tracer_log_file = Some(path);
-        let report = run_doctor(&settings, DoctorOptions::default()).await.unwrap();
+        let report = run_doctor(&settings, DoctorOptions::default())
+            .await
+            .unwrap();
         assert_eq!(report.log_format, LogFormat::AmaruJson);
         assert!(report.signals.headers > 0);
         assert!(report.signals.peer_open > 0);
@@ -615,7 +611,9 @@ mod tests {
         std::fs::write(&path, b"").unwrap();
         let mut settings = base_settings();
         settings.tracer_log_file = Some(path);
-        let report = run_doctor(&settings, DoctorOptions::default()).await.unwrap();
+        let report = run_doctor(&settings, DoctorOptions::default())
+            .await
+            .unwrap();
         assert_eq!(report.source_access, EvidenceKind::Ok);
         assert!(report
             .findings
@@ -631,7 +629,9 @@ mod tests {
     async fn doctor_unreadable_source_is_config_error() {
         let mut settings = base_settings();
         settings.tracer_log_file = Some(PathBuf::from("/no/such/openblockperf-doctor-path.json"));
-        let report = run_doctor(&settings, DoctorOptions::default()).await.unwrap();
+        let report = run_doctor(&settings, DoctorOptions::default())
+            .await
+            .unwrap();
         assert_eq!(report.source_access, EvidenceKind::ConfigError);
         assert!(report
             .findings
@@ -653,7 +653,9 @@ mod tests {
         let mut settings = base_settings();
         settings.tracer_log_file = Some(path);
         settings.logfile_host_filter = "keep-me".into();
-        let report = run_doctor(&settings, DoctorOptions::default()).await.unwrap();
+        let report = run_doctor(&settings, DoctorOptions::default())
+            .await
+            .unwrap();
         assert_eq!(report.lines_read, 1);
         assert!(report.signals.peer_open > 0);
     }
@@ -671,7 +673,9 @@ mod tests {
         let mut settings = base_settings();
         settings.tracer_log_file = Some(path);
         settings.node_kind = "haskell".into();
-        let report = run_doctor(&settings, DoctorOptions::default()).await.unwrap();
+        let report = run_doctor(&settings, DoctorOptions::default())
+            .await
+            .unwrap();
         assert_eq!(report.log_format, LogFormat::HaskellTracer);
         assert_eq!(report.signals.headers, 0);
         assert_eq!(report.signals.peer_open, 0);
@@ -698,11 +702,14 @@ mod tests {
         let mut settings = base_settings();
         settings.node_kind = "amaru".into();
         settings.tracer_log_file = Some(path);
-        let report = run_doctor(&settings, DoctorOptions::default()).await.unwrap();
+        let report = run_doctor(&settings, DoctorOptions::default())
+            .await
+            .unwrap();
         assert_eq!(report.log_format, LogFormat::AmaruJson);
-        assert!(report.findings.iter().any(|f| {
-            f.topic == "amaru_trace" && f.kind == EvidenceKind::ConfigError
-        }));
+        assert!(report
+            .findings
+            .iter()
+            .any(|f| { f.topic == "amaru_trace" && f.kind == EvidenceKind::ConfigError }));
         assert!(report
             .logging_readiness
             .as_ref()
@@ -724,7 +731,9 @@ mod tests {
         let mut settings = base_settings();
         settings.node_kind = "amaru".into();
         settings.tracer_log_file = Some(path);
-        let report = run_doctor(&settings, DoctorOptions::default()).await.unwrap();
+        let report = run_doctor(&settings, DoctorOptions::default())
+            .await
+            .unwrap();
         let startup = report.startup.expect("startup context");
         assert!(startup.amaru_trace_ok);
         assert_eq!(startup.network.as_deref(), Some("preview"));

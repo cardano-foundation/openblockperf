@@ -198,7 +198,10 @@ mod tests {
             .find(|r| r.url.path().ends_with("/submit/nodestats"))
             .expect("nodestats POST");
         assert_eq!(
-            node_req.headers.get("x-api-key").map(|v| v.to_str().unwrap()),
+            node_req
+                .headers
+                .get("x-api-key")
+                .map(|v| v.to_str().unwrap()),
             Some("test-key")
         );
         assert_eq!(
@@ -299,11 +302,10 @@ cardano_node_metrics_cardano_version_patch_int 0
 
         let cancel = CancellationToken::new();
         let cancel_run = cancel.clone();
-        let handle = tokio::spawn(async move {
-            Blockperf::new(settings)
-                .start_with_cancel(cancel_run)
-                .await
-        });
+        let handle =
+            tokio::spawn(
+                async move { Blockperf::new(settings).start_with_cancel(cancel_run).await },
+            );
 
         // Wait for clientinfo to land, then append a line and confirm collectors
         // stay up (clientinfo success must not abort the JoinSet).
@@ -333,7 +335,10 @@ cardano_node_metrics_cardano_version_patch_int 0
         drop(f);
 
         tokio::time::sleep(Duration::from_millis(600)).await;
-        assert!(!handle.is_finished(), "collector must stay up after clientinfo");
+        assert!(
+            !handle.is_finished(),
+            "collector must stay up after clientinfo"
+        );
 
         cancel.cancel();
         let result = tokio::time::timeout(Duration::from_secs(5), handle)
@@ -397,11 +402,10 @@ cardano_node_metrics_cardano_version_patch_int 0
 
         let cancel = CancellationToken::new();
         let cancel_run = cancel.clone();
-        let handle = tokio::spawn(async move {
-            Blockperf::new(settings)
-                .start_with_cancel(cancel_run)
-                .await
-        });
+        let handle =
+            tokio::spawn(
+                async move { Blockperf::new(settings).start_with_cancel(cancel_run).await },
+            );
 
         assert!(wait_for_path(&server, "/submit/clientinfo", 40).await);
 
@@ -432,9 +436,10 @@ cardano_node_metrics_cardano_version_patch_int 0
         let server = mock_edge().await;
         Mock::given(method("GET"))
             .and(path_regex(r".*/metrics$"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(
-                "cardano_node_metrics_blockReplayProgress_real 100.0\n",
-            ))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string("cardano_node_metrics_blockReplayProgress_real 100.0\n"),
+            )
             .mount(&server)
             .await;
 
@@ -453,11 +458,10 @@ cardano_node_metrics_cardano_version_patch_int 0
 
         let cancel = CancellationToken::new();
         let cancel_run = cancel.clone();
-        let handle = tokio::spawn(async move {
-            Blockperf::new(settings)
-                .start_with_cancel(cancel_run)
-                .await
-        });
+        let handle =
+            tokio::spawn(
+                async move { Blockperf::new(settings).start_with_cancel(cancel_run).await },
+            );
 
         assert!(wait_for_path(&server, "/submit/clientinfo", 40).await);
 

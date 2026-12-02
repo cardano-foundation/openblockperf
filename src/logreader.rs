@@ -421,8 +421,7 @@ mod tests {
 
     #[test]
     fn make_log_reader_branches_on_tracer_log_file() {
-        let _journal: Box<dyn NodeLogReader> =
-            make_log_reader(None, "cardano-tracer.service", "");
+        let _journal: Box<dyn NodeLogReader> = make_log_reader(None, "cardano-tracer.service", "");
         let _file: Box<dyn NodeLogReader> = make_log_reader(
             Some(Path::new("testdata/events/handshake_success.json")),
             "cardano-tracer",

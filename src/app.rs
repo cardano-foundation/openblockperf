@@ -197,9 +197,7 @@ impl Blockperf {
             let api = api.clone();
             let metrics = metrics.clone();
             let cancel = cancel.clone();
-            set.spawn(async move {
-                stats_loop(settings, startup_ctx, api, metrics, cancel).await
-            });
+            set.spawn(async move { stats_loop(settings, startup_ctx, api, metrics, cancel).await });
         }
 
         {
@@ -404,37 +402,105 @@ async fn process_events(
                     break;
                 }
             };
-        if !*synced.read().await {
-            continue;
-        }
+            if !*synced.read().await {
+                continue;
+            }
 
-        let kind = settings.node_kind.as_str();
-        let amaru = is_amaru_message(&raw);
-        if kind == "haskell" && amaru {
-            continue;
-        }
-        if kind == "amaru" && !amaru {
-            continue;
-        }
+            let kind = settings.node_kind.as_str();
+            let amaru = is_amaru_message(&raw);
+            if kind == "haskell" && amaru {
+                continue;
+            }
+            if kind == "amaru" && !amaru {
+                continue;
+            }
 
-        if kind == "amaru" || (kind == "auto" && amaru) {
-            let mut batch = Vec::new();
-            if settings.features.blocksample {
-                match amaru_bridge.parse_block_events(&raw) {
-                    Ok(Some(events)) => batch = events,
-                    Ok(None) => {}
-                    Err(e) => {
-                        warn!(error = %e, "invalid amaru block event");
+            if kind == "amaru" || (kind == "auto" && amaru) {
+                let mut batch = Vec::new();
+                if settings.features.blocksample {
+                    match amaru_bridge.parse_block_events(&raw) {
+                        Ok(Some(events)) => batch = events,
+                        Ok(None) => {}
+                        Err(e) => {
+                            warn!(error = %e, "invalid amaru block event");
+                        }
                     }
                 }
+                if settings.features.peerevents {
+                    let peer_reports = {
+                        let mut t = tracker.lock().await;
+                        amaru_bridge.apply_message(&mut t, &raw)
+                    };
+                    pending_reports.lock().await.extend(peer_reports);
+                }
+                for parsed in batch {
+                    match parsed {
+                        ParsedEvent::DownloadedHeader(ref e) => {
+                            if !settings.features.blocksample {
+                                continue;
+                            }
+                            let hash = e.block_hash.clone();
+                            let mut groups = groups.lock().await;
+                            let group = groups.entry(hash.clone()).or_insert_with(|| {
+                                BlockSampleGroup::new(hash, (*settings).clone())
+                            });
+                            let _ = group.add_parsed(ParsedEvent::DownloadedHeader(e.clone()));
+                            if settings.features.peerevents {
+                                let mut t = tracker.lock().await;
+                                let _ = t.touch_signal_addr(&e.endpoints.remote_addr, e.at);
+                            }
+                        }
+                        ParsedEvent::SendFetchRequest(ref e) => {
+                            if !settings.features.blocksample {
+                                continue;
+                            }
+                            let hash = e.block_hash.clone();
+                            let mut groups = groups.lock().await;
+                            let group = groups.entry(hash.clone()).or_insert_with(|| {
+                                BlockSampleGroup::new(hash, (*settings).clone())
+                            });
+                            let _ = group.add_parsed(ParsedEvent::SendFetchRequest(e.clone()));
+                        }
+                        ParsedEvent::CompletedBlockFetch(ref e) => {
+                            if !settings.features.blocksample {
+                                continue;
+                            }
+                            let hash = e.block_hash.clone();
+                            let mut groups = groups.lock().await;
+                            if let Some(group) = groups.get_mut(&hash) {
+                                let _ =
+                                    group.add_parsed(ParsedEvent::CompletedBlockFetch(e.clone()));
+                            }
+                            if settings.features.peerevents {
+                                let mut t = tracker.lock().await;
+                                let _ = t.touch_signal_addr(&e.endpoints.remote_addr, e.at);
+                            }
+                        }
+                        ParsedEvent::ChainAdopt(ref e) => {
+                            if !settings.features.blocksample {
+                                continue;
+                            }
+                            let hash = e.block_hash.clone();
+                            let mut groups = groups.lock().await;
+                            if let Some(group) = groups.get_mut(&hash) {
+                                let _ = group.add_parsed(ParsedEvent::ChainAdopt(e.clone()));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                continue;
             }
-            if settings.features.peerevents {
-                let peer_reports = {
-                    let mut t = tracker.lock().await;
-                    amaru_bridge.apply_message(&mut t, &raw)
-                };
-                pending_reports.lock().await.extend(peer_reports);
-            }
+
+            let batch: Vec<ParsedEvent> = match parse_event(&raw) {
+                Ok(p) => vec![p],
+                Err(EventError::UnknownNamespace(_)) => continue,
+                Err(e) => {
+                    warn!(error = %e, "invalid event");
+                    continue;
+                }
+            };
+
             for parsed in batch {
                 match parsed {
                     ParsedEvent::DownloadedHeader(ref e) => {
@@ -487,121 +553,54 @@ async fn process_events(
                             let _ = group.add_parsed(ParsedEvent::ChainAdopt(e.clone()));
                         }
                     }
-                    _ => {}
-                }
-            }
-            continue;
-        }
-
-        let batch: Vec<ParsedEvent> = match parse_event(&raw) {
-            Ok(p) => vec![p],
-            Err(EventError::UnknownNamespace(_)) => continue,
-            Err(e) => {
-                warn!(error = %e, "invalid event");
-                continue;
-            }
-        };
-
-        for parsed in batch {
-            match parsed {
-                ParsedEvent::DownloadedHeader(ref e) => {
-                    if !settings.features.blocksample {
-                        continue;
-                    }
-                    let hash = e.block_hash.clone();
-                    let mut groups = groups.lock().await;
-                    let group = groups
-                        .entry(hash.clone())
-                        .or_insert_with(|| BlockSampleGroup::new(hash, (*settings).clone()));
-                    let _ = group.add_parsed(ParsedEvent::DownloadedHeader(e.clone()));
-                    if settings.features.peerevents {
-                        let mut t = tracker.lock().await;
-                        let _ = t.touch_signal_addr(&e.endpoints.remote_addr, e.at);
-                    }
-                }
-                ParsedEvent::SendFetchRequest(ref e) => {
-                    if !settings.features.blocksample {
-                        continue;
-                    }
-                    let hash = e.block_hash.clone();
-                    let mut groups = groups.lock().await;
-                    let group = groups
-                        .entry(hash.clone())
-                        .or_insert_with(|| BlockSampleGroup::new(hash, (*settings).clone()));
-                    let _ = group.add_parsed(ParsedEvent::SendFetchRequest(e.clone()));
-                }
-                ParsedEvent::CompletedBlockFetch(ref e) => {
-                    if !settings.features.blocksample {
-                        continue;
-                    }
-                    let hash = e.block_hash.clone();
-                    let mut groups = groups.lock().await;
-                    if let Some(group) = groups.get_mut(&hash) {
-                        let _ = group.add_parsed(ParsedEvent::CompletedBlockFetch(e.clone()));
-                    }
-                    if settings.features.peerevents {
-                        let mut t = tracker.lock().await;
-                        let _ = t.touch_signal_addr(&e.endpoints.remote_addr, e.at);
-                    }
-                }
-                ParsedEvent::ChainAdopt(ref e) => {
-                    if !settings.features.blocksample {
-                        continue;
-                    }
-                    let hash = e.block_hash.clone();
-                    let mut groups = groups.lock().await;
-                    if let Some(group) = groups.get_mut(&hash) {
-                        let _ = group.add_parsed(ParsedEvent::ChainAdopt(e.clone()));
-                    }
-                }
-                ParsedEvent::HandshakeSuccess(ref h) => {
-                    if !settings.features.peerevents {
-                        continue;
-                    }
-                    let reports = {
-                        let mut t = tracker.lock().await;
-                        t.open_handshake(
-                            &h.endpoints.local_addr,
-                            h.endpoints.local_port,
-                            &h.endpoints.remote_addr,
-                            h.endpoints.remote_port,
-                            h.n2n_version,
-                            h.diffusion_mode.clone(),
-                            h.peer_sharing.clone(),
-                            h.peras_support.clone(),
-                            h.at,
-                            &h.ns,
-                        )
-                    };
-                    pending_reports.lock().await.extend(reports);
-                }
-                ParsedEvent::Peer(ref p) => {
-                    if !settings.features.peerevents {
-                        continue;
-                    }
-                    let reports = {
-                        let mut t = tracker.lock().await;
-                        t.apply_event(p)
-                    };
-                    pending_reports.lock().await.extend(reports);
-                }
-                ParsedEvent::NetworkLifecycle(ref n) => {
-                    if !settings.features.peerevents {
-                        continue;
-                    }
-                    let reports = {
-                        let mut t = tracker.lock().await;
-                        if n.start {
-                            t.on_network_start(n.at, &n.ns)
-                        } else {
-                            t.on_network_stop(n.at, &n.ns)
+                    ParsedEvent::HandshakeSuccess(ref h) => {
+                        if !settings.features.peerevents {
+                            continue;
                         }
-                    };
-                    pending_reports.lock().await.extend(reports);
+                        let reports = {
+                            let mut t = tracker.lock().await;
+                            t.open_handshake(
+                                &h.endpoints.local_addr,
+                                h.endpoints.local_port,
+                                &h.endpoints.remote_addr,
+                                h.endpoints.remote_port,
+                                h.n2n_version,
+                                h.diffusion_mode.clone(),
+                                h.peer_sharing.clone(),
+                                h.peras_support.clone(),
+                                h.at,
+                                &h.ns,
+                            )
+                        };
+                        pending_reports.lock().await.extend(reports);
+                    }
+                    ParsedEvent::Peer(ref p) => {
+                        if !settings.features.peerevents {
+                            continue;
+                        }
+                        let reports = {
+                            let mut t = tracker.lock().await;
+                            t.apply_event(p)
+                        };
+                        pending_reports.lock().await.extend(reports);
+                    }
+                    ParsedEvent::NetworkLifecycle(ref n) => {
+                        if !settings.features.peerevents {
+                            continue;
+                        }
+                        let reports = {
+                            let mut t = tracker.lock().await;
+                            if n.start {
+                                t.on_network_start(n.at, &n.ns)
+                            } else {
+                                t.on_network_stop(n.at, &n.ns)
+                            }
+                        };
+                        pending_reports.lock().await.extend(reports);
+                    }
+                    ParsedEvent::Ignored => {}
                 }
-                ParsedEvent::Ignored => {}
             }
-        }
         } // end inner read loop
 
         drop(stream);
@@ -894,4 +893,3 @@ async fn check_node_logging_at_startup(settings: &AppSettings) -> Option<Startup
         }
     }
 }
-

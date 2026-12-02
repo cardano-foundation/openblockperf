@@ -12,8 +12,7 @@ pub const AMARU_OPENBLOCKPERF_FILTER: &str = "amaru::openblockperf=debug";
 
 /// Suggested Amaru env for SPO setup.
 pub const AMARU_LOG_JSON_HINT: &str = "AMARU_LOG_JSON=true";
-pub const AMARU_TRACE_HINT: &str =
-    "AMARU_TRACE=error,amaru=info,amaru::openblockperf=debug";
+pub const AMARU_TRACE_HINT: &str = "AMARU_TRACE=error,amaru=info,amaru::openblockperf=debug";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvidenceKind {
@@ -64,9 +63,7 @@ impl LoggingReadiness {
                 out.push(format!(
                     "set {AMARU_TRACE_HINT} (must include {AMARU_OPENBLOCKPERF_FILTER})"
                 ));
-                out.push(
-                    "restart the Amaru node, then re-run `blockperf doctor`".into(),
-                );
+                out.push("restart the Amaru node, then re-run `blockperf doctor`".into());
             }
             _ => {
                 out.push(
@@ -81,9 +78,7 @@ impl LoggingReadiness {
                 );
                 out.push(format!(
                     "journal unit={} logfile={:?} host_filter={:?}",
-                    settings.node_unit_name,
-                    settings.tracer_log_file,
-                    settings.logfile_host_filter
+                    settings.node_unit_name, settings.tracer_log_file, settings.logfile_host_filter
                 ));
             }
         }
@@ -129,7 +124,8 @@ pub fn assess_lines(settings: &AppSettings, lines: &[Value]) -> LoggingReadiness
         }
     }
 
-    if settings.node_kind == "amaru" || (settings.node_kind != "haskell" && amaru > 0 && haskell == 0)
+    if settings.node_kind == "amaru"
+        || (settings.node_kind != "haskell" && amaru > 0 && haskell == 0)
     {
         assess_amaru(
             &mut findings,
@@ -154,9 +150,7 @@ pub fn assess_lines(settings: &AppSettings, lines: &[Value]) -> LoggingReadiness
         assess_haskell(&mut findings, &startup, true);
     }
 
-    let has_config_error = findings
-        .iter()
-        .any(|f| f.kind == EvidenceKind::ConfigError);
+    let has_config_error = findings.iter().any(|f| f.kind == EvidenceKind::ConfigError);
 
     LoggingReadiness {
         findings,
@@ -343,9 +337,7 @@ fn parse_haskell_startup(raw: &Value, startup: &mut StartupContext) {
                 startup.version = Some(v);
             }
         }
-        "Startup.DiffusionInit"
-        | "Net.Server.Remote.Started"
-        | "Net.Server.Local.Started" => {
+        "Startup.DiffusionInit" | "Net.Server.Remote.Started" | "Net.Server.Local.Started" => {
             startup.haskell_startup_seen = true;
             if let Some(addrs) = listen_from_haskell_data(data) {
                 if !addrs.is_empty() {
@@ -388,11 +380,11 @@ fn listen_from_haskell_data(data: Option<&Value>) -> Option<Vec<String>> {
                         Some(s.to_string())
                     } else if let Some(obj) = x.as_object() {
                         let a = obj.get("address").and_then(|v| v.as_str())?;
-                        let p = obj
-                            .get("port")
-                            .and_then(|v| v.as_str().map(|s| s.to_string()).or_else(|| {
-                                v.as_u64().map(|n| n.to_string())
-                            }))?;
+                        let p = obj.get("port").and_then(|v| {
+                            v.as_str()
+                                .map(|s| s.to_string())
+                                .or_else(|| v.as_u64().map(|n| n.to_string()))
+                        })?;
                         Some(format!("{a}:{p}"))
                     } else {
                         None

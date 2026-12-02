@@ -118,8 +118,13 @@ fn parse_kb_field(rest: &str) -> Option<u64> {
     rest.split_whitespace().next()?.parse().ok()
 }
 
-pub fn read_proc_meminfo() -> Result<(Option<u64>, Option<u64>, Option<u64>, Option<u64>, Option<u64>)>
-{
+pub fn read_proc_meminfo() -> Result<(
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+)> {
     let text = fs::read_to_string("/proc/meminfo").context("read /proc/meminfo")?;
     let mut total = None;
     let mut free = None;
@@ -147,8 +152,8 @@ pub fn read_proc_meminfo() -> Result<(Option<u64>, Option<u64>, Option<u64>, Opt
 pub fn read_disk_usage(path: &Path) -> Result<(u64, u64)> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
-    let c = CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| anyhow!("disk path contains NUL"))?;
+    let c =
+        CString::new(path.as_os_str().as_bytes()).map_err(|_| anyhow!("disk path contains NUL"))?;
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
     let rc = unsafe { libc::statvfs(c.as_ptr(), &mut st) };
     if rc != 0 {
