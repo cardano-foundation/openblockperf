@@ -2159,6 +2159,7 @@ write_config_file() {
   "local_metrics_enabled": false,
   "local_metrics_bind": "127.0.0.1",
   "local_metrics_port": 14041,
+  "client_edge_poll_interval_secs": 300,
   "features": {
     "blocksample": true,
     "peerevents": false,

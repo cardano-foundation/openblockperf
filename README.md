@@ -264,7 +264,8 @@ Example `config.json` (as written by the installer):
   "peer_prune_idle_seconds": 600,
   "local_metrics_enabled": false,
   "local_metrics_bind": "127.0.0.1",
-  "local_metrics_port": 14041
+  "local_metrics_port": 14041,
+  "client_edge_poll_interval_secs": 300
 }
 ```
 
@@ -293,6 +294,7 @@ peer_prune_idle_seconds: 600
 local_metrics_enabled: false
 local_metrics_bind: 127.0.0.1
 local_metrics_port: 14041
+client_edge_poll_interval_secs: 300
 ```
 
 Further optional keys (not set by the installer) include `api_srv`,

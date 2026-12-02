@@ -170,6 +170,7 @@ Written keys:
 - `local_metrics_enabled` (default `false`)
 - `local_metrics_bind` (default `127.0.0.1`)
 - `local_metrics_port` (default `14041`)
+- `client_edge_poll_interval_secs` (default `300`, floor `60`)
 All keys also accept matching `OPENBLOCKPERF_*` environment variables.
 `OPENBLOCKPERF_CONFIG` is the path to this file (wrapper exports it).
 
@@ -208,7 +209,7 @@ All keys also accept matching `OPENBLOCKPERF_*` environment variables.
 **Peer events** (see [peers.md](peers.md) and
 [local-peer-metrics.md](local-peer-metrics.md)):
 
-- `peer_event_stable_seconds` how long Warm must last before `/peers`
+- `peer_event_stable_seconds` how long Warm must last before `/api/v1/peers`
   marks useful (Hot is immediate; open/close always submitted)
 - `peer_signal_ttl_seconds` close open sessions when `last_signal` is older
   than this; `0` disables
@@ -217,9 +218,12 @@ All keys also accept matching `OPENBLOCKPERF_*` environment variables.
   before logging `peerCountStats` (debounce); `0` disables
 - `peer_prune_idle_seconds` drop fully inactive peers from the local list
   after this idle time
-- `local_metrics_enabled` serve Prometheus + JSON peer lists
+- `local_metrics_enabled` serve `/health`, `/metrics`, `/api/v1/status`,
+  `/api/v1/peers` (memory only; no edge I/O on GET)
 - `local_metrics_bind`
 - `local_metrics_port` avoid node `12798` / Prometheus `9090`
+- `client_edge_poll_interval_secs` background client-scoped edge poll
+  interval (default 300s, hardcoded floor 60s)
 The client resolves SRV targets as FQDNs and calls
 `https://{fqdn}:{port}/{network}/api/v0/...`. `blockperf run` ranks healthy
 edges by RTT; `register-ip` / `register-calidus` probe health, shuffle healthy

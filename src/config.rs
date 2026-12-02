@@ -122,6 +122,9 @@ pub struct AppSettings {
     pub local_metrics_enabled: bool,
     pub local_metrics_host: String,
     pub local_metrics_port: u16,
+    /// How often the client polls the edge for client-scoped cached data.
+    /// Hard floor: [`CLIENT_EDGE_POLL_INTERVAL_MIN_SECS`].
+    pub client_edge_poll_interval_secs: u64,
     /// Rust log level: error|warn|info|debug|trace. Final override after RUST_LOG.
     pub log_level: String,
     pub features: FeatureFlags,
@@ -166,6 +169,7 @@ impl Default for AppSettings {
             local_metrics_enabled: false,
             local_metrics_host: "127.0.0.1".into(),
             local_metrics_port: 14041,
+            client_edge_poll_interval_secs: CLIENT_EDGE_POLL_INTERVAL_DEFAULT_SECS,
             log_level: "warn".into(),
             features: FeatureFlags::default(),
             stats_interval_secs: crate::sysstats::DEFAULT_STATS_INTERVAL_SECS,
@@ -206,9 +210,19 @@ impl AppSettings {
         if self.stats_interval_secs == 0 {
             bail!("stats_interval_secs must be >= 1");
         }
+        if self.client_edge_poll_interval_secs < CLIENT_EDGE_POLL_INTERVAL_MIN_SECS {
+            bail!(
+                "client_edge_poll_interval_secs must be >= {CLIENT_EDGE_POLL_INTERVAL_MIN_SECS}"
+            );
+        }
         Ok(())
     }
 }
+
+/// Hardcoded lower limit for client→edge client-scoped polls (seconds).
+pub const CLIENT_EDGE_POLL_INTERVAL_MIN_SECS: u64 = 60;
+/// Default client→edge client-scoped poll interval (seconds).
+pub const CLIENT_EDGE_POLL_INTERVAL_DEFAULT_SECS: u64 = 300;
 
 /// Normalize config / installer spellings to a Rust `tracing` level name.
 pub fn normalize_log_level(raw: &str) -> Result<String> {
@@ -512,6 +526,11 @@ fn merge_config_value(settings: &mut AppSettings, value: &serde_json::Value) -> 
         }
         settings.local_metrics_port = n as u16;
     }
+    if let Some(v) = obj.get("client_edge_poll_interval_secs") {
+        let n = require_u64(v, "client_edge_poll_interval_secs")?;
+        // Clamp up to the hardcoded floor (operators may set too-low values).
+        settings.client_edge_poll_interval_secs = n.max(CLIENT_EDGE_POLL_INTERVAL_MIN_SECS);
+    }
     if let Some(v) = obj.get("log_level") {
         let raw = require_string(v, "log_level")?;
         settings.log_level = normalize_log_level(&raw)?;
@@ -740,7 +759,28 @@ mod tests {
         assert_eq!(settings.peer_count_stats_interval, 5);
         assert!(!settings.local_metrics_enabled);
         assert_eq!(settings.local_metrics_host, "127.0.0.1");
+        assert_eq!(
+            settings.client_edge_poll_interval_secs,
+            CLIENT_EDGE_POLL_INTERVAL_DEFAULT_SECS
+        );
         assert_eq!(settings.api_key.as_deref(), Some("test-api-key"));
+    }
+
+    #[test]
+    fn client_edge_poll_interval_clamps_to_floor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("poll.json");
+        std::fs::write(
+            &path,
+            r#"{"client_edge_poll_interval_secs": 10}"#,
+        )
+        .unwrap();
+        let settings = load_settings(Some(&path), CliOverrides::default()).unwrap();
+        assert_eq!(
+            settings.client_edge_poll_interval_secs,
+            CLIENT_EDGE_POLL_INTERVAL_MIN_SECS
+        );
+        settings.validate().unwrap();
     }
 
     #[test]

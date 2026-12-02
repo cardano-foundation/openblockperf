@@ -110,21 +110,23 @@ Parent `Net.ConnectionManager.Remote` should stay Info **without**
 ## Operator endpoints
 
 Enable with `local_metrics_enabled: true` (default bind `127.0.0.1:14041`).
+See [local-peer-metrics.md](local-peer-metrics.md) for cadence names and
+`/api/v1/status`.
 
 ```bash
-curl -s http://127.0.0.1:14041/peers
-curl -s http://127.0.0.1:14041/peers?all=1
-curl -s http://127.0.0.1:14041/peers/sessions
+curl -s http://127.0.0.1:14041/health | jq .
+curl -s http://127.0.0.1:14041/api/v1/peers | jq .
+curl -s 'http://127.0.0.1:14041/api/v1/peers?all=1' | jq .
 curl -s http://127.0.0.1:14041/metrics
 ```
 
-`GET /peers` is **useful open** sessions (IP, listen port if known, ig and
-outbound temperatures, HS options, `opened_at`, `last_signal`, local 30m
-header/body relevance). No `duplex` field. No `first_seen`. Outbound Hot
-comes from PeerSelection *Done / StatusChanged or from header/body
-**client** lines.
+`GET /api/v1/peers` is **useful open** sessions (IP, listen port if known, ig
+and outbound temperatures, HS options, `opened_at`, `last_signal`, local 30m
+header/body relevance, plus edge enrichment when the snapshot is present).
+No `duplex` field. No `first_seen`. Outbound Hot comes from PeerSelection
+*Done / StatusChanged or from header/body **client** lines.
 
-`?all=1` or `/peers/sessions` includes short HS that are not yet useful.
+`?all=1` includes short HS that are not yet useful.
 
 Prometheus: `openblockperf_sessions_open`, `openblockperf_sessions_useful`,
 `openblockperf_node_generation`, `openblockperf_sessions_closed{reason=...}`.
@@ -141,11 +143,12 @@ Not node Warm/Hot box names.
   "peer_prune_idle_seconds": 600,
   "local_metrics_enabled": false,
   "local_metrics_bind": "127.0.0.1",
-  "local_metrics_port": 14041
+  "local_metrics_port": 14041,
+  "client_edge_poll_interval_secs": 300
 }
 ```
 
-`peer_event_stable_seconds` only gates the useful flag / `/peers` list.
+`peer_event_stable_seconds` only gates the useful flag / `/api/v1/peers` list.
 Handshake open and close are always submitted.
 
 See [local-peer-metrics.md](local-peer-metrics.md) and

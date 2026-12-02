@@ -7,6 +7,7 @@ use crate::config::AppSettings;
 use crate::doctor::{collect_source_lines, DoctorOptions, EvidenceKind, Finding};
 use crate::ekg::EkgClient;
 use crate::events::{parse_event, EventError, ParsedEvent};
+use crate::local_metrics::{self, LocalMetricsState};
 use crate::logreader::{make_log_reader, NodeLogReader};
 use crate::node_logging::{assess_lines, StartupContext};
 use crate::node_version::resolve_node_version;
@@ -178,6 +179,19 @@ impl Blockperf {
             let startup_ctx = startup_ctx.clone();
             let cancel = cancel.clone();
             set.spawn(async move { stats_loop(settings, startup_ctx, cancel).await });
+        }
+
+        if settings.local_metrics_enabled {
+            let host = settings.local_metrics_host.clone();
+            let port = settings.local_metrics_port;
+            let cancel = cancel.clone();
+            let state = Arc::new(tokio::sync::RwLock::new(LocalMetricsState::default()));
+            info!(
+                bind = %format!("{host}:{port}"),
+                client_edge_poll_interval_secs = settings.client_edge_poll_interval_secs,
+                "local_metrics enabled"
+            );
+            set.spawn(async move { local_metrics::serve(host, port, state, cancel).await });
         }
 
         // No periodic peer-tracker chatter when peerevents are off.

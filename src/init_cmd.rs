@@ -310,6 +310,7 @@ fn render_config_json(settings: &AppSettings) -> Result<String> {
         "local_metrics_enabled": settings.local_metrics_enabled,
         "local_metrics_bind": settings.local_metrics_host,
         "local_metrics_port": settings.local_metrics_port,
+        "client_edge_poll_interval_secs": settings.client_edge_poll_interval_secs,
         "stats_interval_secs": settings.stats_interval_secs,
         "stats_disk_path": settings.stats_disk_path,
         "features": {
