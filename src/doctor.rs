@@ -651,10 +651,9 @@ fn analyze_lines(settings: &AppSettings, lines: &[Value], report: &mut DoctorRep
                 .into(),
             next_action: Some(match report.detected_node.as_str() {
                 "amaru" => format!(
-                    "set {} and {} (must include {}), restart Amaru",
+                    "set {} and {}, restart Amaru",
                     node_logging::AMARU_LOG_JSON_HINT,
-                    node_logging::AMARU_TRACE_HINT,
-                    node_logging::AMARU_OPENBLOCKPERF_FILTER
+                    node_logging::AMARU_TRACE_HINT
                 ),
                 _ => {
                     "confirm TraceOptions / cardano-tracer emit ChainSync/BlockFetch and HandshakeSuccess"

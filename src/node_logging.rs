@@ -10,9 +10,13 @@ use serde_json::Value;
 /// Required Amaru tracing filter target (severity debug).
 pub const AMARU_OPENBLOCKPERF_FILTER: &str = "amaru::openblockperf=debug";
 
+/// Recommended full `AMARU_TRACE` CSV (root + amaru + openblockperf). Always suggest this
+/// assignment as a whole; never tell operators to set only `amaru::openblockperf=debug`.
+pub const AMARU_TRACE_RECOMMENDED: &str = "error,amaru=info,amaru::openblockperf=debug";
+
 /// Suggested Amaru env for SPO setup.
 pub const AMARU_LOG_JSON_HINT: &str = "AMARU_LOG_JSON=true";
-pub const AMARU_TRACE_HINT: &str = "AMARU_TRACE=error,amaru=info,amaru::openblockperf=debug";
+pub const AMARU_TRACE_HINT: &str = concat!("AMARU_TRACE=", AMARU_TRACE_RECOMMENDED);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvidenceKind {
@@ -60,9 +64,7 @@ impl LoggingReadiness {
         match settings.node_kind.as_str() {
             "amaru" => {
                 out.push(format!("set {AMARU_LOG_JSON_HINT}"));
-                out.push(format!(
-                    "set {AMARU_TRACE_HINT} (must include {AMARU_OPENBLOCKPERF_FILTER})"
-                ));
+                out.push(format!("set {AMARU_TRACE_HINT}"));
                 out.push("restart the Amaru node, then re-run `blockperf doctor`".into());
             }
             _ => {
@@ -195,25 +197,41 @@ fn assess_amaru(
             topic: "amaru_trace".into(),
             detail: "no trace.filter startup line for AMARU_TRACE in window".into(),
             next_action: Some(format!(
-                "set {AMARU_TRACE_HINT}, restart Amaru so startup logs include trace.filter, re-run doctor"
+                "set {AMARU_TRACE_HINT}, keep {AMARU_LOG_JSON_HINT}, restart Amaru so startup logs include trace.filter, re-run doctor"
             )),
         });
         startup.amaru_trace_ok = false;
-    } else if !startup.amaru_trace_ok {
+    } else {
         let value = startup
             .amaru_trace_filter
             .clone()
             .unwrap_or_else(|| "(empty)".into());
-        findings.push(Finding {
-            kind: EvidenceKind::ConfigError,
-            topic: "amaru_trace".into(),
-            detail: format!(
-                "AMARU_TRACE is set but missing {AMARU_OPENBLOCKPERF_FILTER}; value={value}"
-            ),
-            next_action: Some(format!(
-                "add {AMARU_OPENBLOCKPERF_FILTER} to AMARU_TRACE, keep {AMARU_LOG_JSON_HINT}, restart Amaru"
-            )),
-        });
+        if !startup.amaru_trace_ok {
+            findings.push(Finding {
+                kind: EvidenceKind::ConfigError,
+                topic: "amaru_trace".into(),
+                detail: format!(
+                    "AMARU_TRACE is set but missing {AMARU_OPENBLOCKPERF_FILTER}; value={value}"
+                ),
+                next_action: Some(format!(
+                    "set {AMARU_TRACE_HINT} (replace current value), keep {AMARU_LOG_JSON_HINT}, restart Amaru"
+                )),
+            });
+        } else if !filter_has_recommended_baseline(&value) {
+            // e.g. operator set only amaru::openblockperf=debug after a partial hint
+            findings.push(Finding {
+                kind: EvidenceKind::ConfigError,
+                topic: "amaru_trace".into(),
+                detail: format!(
+                    "AMARU_TRACE is too narrow; need the full recommended filter. value={value}"
+                ),
+                next_action: Some(format!(
+                    "set {AMARU_TRACE_HINT} (replace current value), keep {AMARU_LOG_JSON_HINT}, restart Amaru"
+                )),
+            });
+            // Functional openblockperf target is present, but SPO setup is incomplete.
+            startup.amaru_trace_ok = false;
+        }
     }
 
     if startup.version.is_none() && startup.listen_addrs.is_empty() {
@@ -404,10 +422,20 @@ fn listen_from_haskell_data(data: Option<&Value>) -> Option<Vec<String>> {
 
 /// True when the AMARU_TRACE CSV includes `amaru::openblockperf=debug`.
 pub fn filter_has_openblockperf_debug(value: &str) -> bool {
-    value
-        .split(',')
-        .map(|p| p.trim())
-        .any(|p| p == AMARU_OPENBLOCKPERF_FILTER)
+    trace_csv_parts(value).any(|p| p == AMARU_OPENBLOCKPERF_FILTER)
+}
+
+/// True when AMARU_TRACE includes the recommended baseline segments
+/// (`error`, `amaru=info`, and `amaru::openblockperf=debug`). Extra targets are fine.
+pub fn filter_has_recommended_baseline(value: &str) -> bool {
+    let parts: Vec<&str> = trace_csv_parts(value).collect();
+    parts.iter().any(|p| *p == "error")
+        && parts.iter().any(|p| *p == "amaru=info")
+        && parts.iter().any(|p| *p == AMARU_OPENBLOCKPERF_FILTER)
+}
+
+fn trace_csv_parts(value: &str) -> impl Iterator<Item = &str> {
+    value.split(',').map(|p| p.trim()).filter(|p| !p.is_empty())
 }
 
 #[cfg(test)]
@@ -433,6 +461,44 @@ mod tests {
         assert!(!filter_has_openblockperf_debug(
             "error,amaru=info,amaru::openblockperf=info"
         ));
+    }
+
+    #[test]
+    fn filter_recommended_baseline_requires_full_set() {
+        assert!(filter_has_recommended_baseline(AMARU_TRACE_RECOMMENDED));
+        assert!(filter_has_recommended_baseline(
+            "error,amaru=info,amaru::openblockperf=debug,amaru::consensus::tip=debug"
+        ));
+        assert!(!filter_has_recommended_baseline(AMARU_OPENBLOCKPERF_FILTER));
+        assert!(!filter_has_recommended_baseline(
+            "amaru=info,amaru::openblockperf=debug"
+        ));
+        assert!(filter_has_openblockperf_debug(AMARU_OPENBLOCKPERF_FILTER));
+    }
+
+    #[test]
+    fn assess_amaru_trace_filter_only_is_config_error() {
+        let lines = vec![json!({
+            "timestamp":"2026-12-01T17:30:04.695990Z",
+            "level":"INFO",
+            "fields":{
+                "message":"trace.filter",
+                "value":"amaru::openblockperf=debug",
+                "var":"AMARU_TRACE"
+            },
+            "target":"amaru::setup"
+        })];
+        let r = assess_lines(&amaru_settings(), &lines);
+        assert!(r.has_config_error);
+        assert!(!r.startup.amaru_trace_ok);
+        let finding = r
+            .findings
+            .iter()
+            .find(|f| f.topic == "amaru_trace")
+            .expect("amaru_trace finding");
+        let next = finding.next_action.as_deref().unwrap_or("");
+        assert!(next.contains(AMARU_TRACE_HINT));
+        assert!(!next.contains(&format!("add {AMARU_OPENBLOCKPERF_FILTER}")));
     }
 
     #[test]
