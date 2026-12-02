@@ -19,7 +19,7 @@
 #
 set -euo pipefail
 
-INSTALLER_VERSION="0.5.1"
+INSTALLER_VERSION="0.5.2"
 GITHUB_REPO="${GITHUB_REPO:-cardano-foundation/openblockperf}"
 
 INSTALL_DIR="${INSTALL_DIR:-/opt/cardano/openblockperf}"
@@ -57,41 +57,118 @@ CONFIG_FILE="${INSTALL_DIR}/config.json"
 SERVICE_FILE="${SERVICE_FILE:-/etc/systemd/system/openblockperf.service}"
 PREV_SERVICE_FILE="${SERVICE_FILE}.prev"
 
-RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[0;33m'; BOLD='\033[1m'; NC='\033[0m'
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[0;33m'; CYAN='\033[0;36m'; BOLD='\033[1m'; NC='\033[0m'
 # Status to stderr so command substitutions only capture return values.
 ok()   { echo -e "${GREEN}[ OK ]${NC} $*" >&2; }
 info() { echo -e "${BOLD}[ .. ]${NC} $*" >&2; }
 warn() { echo -e "${YELLOW}[WARN]${NC} $*" >&2; }
 die()  { echo -e "${RED}[FAIL]${NC} $*" >&2; exit 1; }
 
+# ### Step title ###  (bold cyan marker for every interactive step)
+print_step() {
+    echo >&2
+    echo -e "${BOLD}${CYAN}### $* ###${NC}" >&2
+}
+
+# confirm_step "Step title" "description..." ["Choice prompt"]
+# Layout: marked title → normal description → question/choice
 confirm_step() {
-    local msg="$1"
+    local title="$1"
+    local explain="${2:-}"
+    local choice="${3:-Proceed? [y/N]}"
     if [[ "${ASSUME_YES}" == "true" || "${BOOTSTRAP_AUTO}" == "true" ]]; then
-        ok "$msg (auto-yes)"
+        ok "${title} (auto-yes)"
         return 0
     fi
-    echo >&2
-    echo -e "${BOLD}${msg}${NC}" >&2
-    read -r -p "Proceed? [y/N] " ans || true
+    print_step "${title}"
+    if [[ -n "${explain}" ]]; then
+        echo "${explain}" >&2
+    fi
+    local ans=""
+    read -r -p "${choice} " ans || true
     [[ "${ans,,}" == "y" || "${ans,,}" == "yes" ]] || die "Aborted by operator."
 }
 
+# prompt_value "Step title" "default" "description..."
+# Layout: marked title → normal description → value prompt
 prompt_value() {
-    local prompt="$1" default="$2" out
+    local title="$1" default="$2" explain="${3:-}" out
     if [[ "${ASSUME_YES}" == "true" || "${BOOTSTRAP_AUTO}" == "true" ]]; then
         echo "${default}"
         return 0
     fi
+    print_step "${title}"
+    if [[ -n "${explain}" ]]; then
+        echo "${explain}" >&2
+    fi
     if [[ -n "${default}" ]]; then
-        read -r -p "${prompt} [${default}]: " out || true
+        read -r -p "${title} [${default}]: " out || true
     else
-        read -r -p "${prompt}: " out || true
+        read -r -p "${title}: " out || true
     fi
     if [[ -z "${out}" ]]; then
         echo "${default}"
     else
         echo "${out}"
     fi
+}
+
+print_welcome() {
+    echo >&2
+    echo -e "${BOLD}${CYAN}### OpenBlockPerf bootstrap ${INSTALLER_VERSION} ###${NC}" >&2
+    echo >&2
+    echo "This script prepares a local OpenBlockPerf client environment in a few steps:" >&2
+    echo "  1) Choose install location and the OS service user" >&2
+    echo "  2) Download the latest stable musl release of blockperf" >&2
+    echo "  3) Install the binary + PATH wrapper, then hand off to blockperf init" >&2
+    echo >&2
+    echo "Config, log source, and systemd unit details are handled by the init wizard," >&2
+    echo "not by this bootstrap. Day-2 upgrades use: blockperf update" >&2
+    echo "Releases: https://github.com/${GITHUB_REPO}/releases" >&2
+}
+
+# Empty existing dir is fine. Non-empty: warn + Continue/Abort. No cleanup.
+dir_is_empty() {
+    local path="$1"
+    [[ -d "${path}" ]] || return 1
+    # Any entry (including dotfiles) means non-empty.
+    [[ -z "$(find "${path}" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]]
+}
+
+clarify_existing_install_dir() {
+    local path="$1"
+    [[ -e "${path}" ]] || return 0
+
+    if [[ -d "${path}" ]] && dir_is_empty "${path}"; then
+        info "Install directory exists and is empty: ${path}"
+        return 0
+    fi
+
+    if [[ "${ASSUME_YES}" == "true" || "${BOOTSTRAP_AUTO}" == "true" ]]; then
+        warn "Install directory already exists and is not empty: ${path} (continuing; --yes / auto)"
+        return 0
+    fi
+
+    print_step "Existing install directory"
+    echo "Path ${path} already exists and is not empty." >&2
+    echo "Bootstrap will not delete or clean this folder. Later steps may overwrite" >&2
+    echo "managed files under it (binary, wrapper paths, config if init runs)." >&2
+    echo >&2
+    if [[ -d "${path}" ]]; then
+        echo "Top-level contents:" >&2
+        ls -la "${path}" 2>/dev/null | head -n 25 >&2 || true
+        echo >&2
+    else
+        echo "Note: this path exists and is not a directory." >&2
+        echo >&2
+    fi
+    echo "Recommended: Abort unless you know this tree is for OpenBlockPerf and accept overwrites." >&2
+    local ans=""
+    read -r -p "Continue using this folder or Abort (c/A): " ans || true
+    case "${ans,,}" in
+        c|continue) return 0 ;;
+        *) die "Aborted by operator (existing install directory)." ;;
+    esac
 }
 
 invoking_user() {
@@ -104,12 +181,14 @@ invoking_user() {
     fi
 }
 
+# Re-exec under sudo with no extra prompt. Call only after the operator already
+# confirmed a step that warned about elevated rights (e.g. installation plan).
 need_root() {
     if [[ "$(id -u)" -eq 0 ]]; then
         return 0
     fi
     command -v sudo &>/dev/null || die "Root required and sudo is not available."
-    info "This step needs elevated privileges."
+    info "Requesting elevated privileges (sudo)…"
     local sudo_env=(
         INSTALL_DIR="${INSTALL_DIR}"
         RELEASE_VERSION="${RELEASE_VERSION}"
@@ -138,10 +217,9 @@ need_root() {
         GITHUB_REPO="${GITHUB_REPO}"
         SUDO_USER="${SUDO_USER:-$(id -un)}"
     )
-    if [[ "${ASSUME_YES}" != "true" ]]; then
-        confirm_step "Re-run the remaining bootstrap steps with sudo?"
-    fi
-    exec sudo -E env "${sudo_env[@]}" bash "$0" --internal-continue "$@"
+    # Pass needed vars via env=… only. Avoid sudo -E (often ignored / warns:
+    # "preserving the entire environment is not supported").
+    exec sudo env "${sudo_env[@]}" bash "$0" --internal-continue "$@"
 }
 
 usage() {
@@ -248,6 +326,16 @@ missing_host_tools() {
     echo "${missing[*]}"
 }
 
+# Run a package-manager command; use sudo only for this step (no full re-exec).
+pkg_root() {
+    if [[ "$(id -u)" -eq 0 ]]; then
+        "$@"
+    else
+        command -v sudo &>/dev/null || die "Root required to install packages and sudo is not available."
+        sudo "$@"
+    fi
+}
+
 install_host_packages() {
     local missing=("$@")
     [[ ${#missing[@]} -gt 0 ]] || return 0
@@ -264,17 +352,17 @@ install_host_packages() {
     info "Installing packages: ${pkgs[*]} (family=${family})"
     case "${family}" in
         debian)
-            apt-get update -y
-            DEBIAN_FRONTEND=noninteractive apt-get install -y "${pkgs[@]}" ca-certificates
+            pkg_root apt-get update -y
+            pkg_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "${pkgs[@]}" ca-certificates
             ;;
         rhel-dnf)
-            dnf install -y "${pkgs[@]}" ca-certificates
+            pkg_root dnf install -y "${pkgs[@]}" ca-certificates
             ;;
         rhel-yum)
-            yum install -y "${pkgs[@]}" ca-certificates
+            pkg_root yum install -y "${pkgs[@]}" ca-certificates
             ;;
         arch)
-            pacman -Sy --noconfirm "${pkgs[@]}"
+            pkg_root pacman -Sy --noconfirm "${pkgs[@]}"
             ;;
         *)
             die "Cannot auto-install on this distro. Install manually: ${pkgs[*]}"
@@ -282,16 +370,39 @@ install_host_packages() {
     esac
 }
 
+# Check before the installation plan is finalized. Package install uses sudo
+# for the pkg command only so the interactive plan can continue afterwards.
 ensure_host_tools() {
     local missing
     missing="$(missing_host_tools)"
-    if [[ -z "${missing}" ]]; then
-        ok "Host tools OK (curl|wget, tar, sha256sum, systemctl)"
+
+    # After sudo re-exec / --yes: quiet recheck only.
+    if [[ "${ASSUME_YES}" == "true" || "${BOOTSTRAP_AUTO}" == "true" ]]; then
+        if [[ -z "${missing}" ]]; then
+            ok "Host tools OK (curl|wget, tar, sha256sum, systemctl)"
+            return 0
+        fi
+        # shellcheck disable=SC2206
+        local arr=( ${missing} )
+        install_host_packages "${arr[@]}"
+        missing="$(missing_host_tools)"
+        [[ -z "${missing}" ]] || die "Still missing after install: ${missing}"
+        ok "Host tools OK after package install"
         return 0
     fi
-    warn "Missing host tools: ${missing}"
-    need_root
-    confirm_step "Install missing packages now (${missing})?"
+
+    print_step "Host tools"
+    echo "Required on this host: curl (or wget), tar, sha256sum, and systemctl." >&2
+    if [[ -z "${missing}" ]]; then
+        ok "All required host tools are present."
+        return 0
+    fi
+    echo "Missing: ${missing}." >&2
+    echo "Recommended: let the script install the distro packages now (may ask for sudo)," >&2
+    echo "then continue to the installation plan." >&2
+    local ans=""
+    read -r -p "Proceed? [y/N] " ans || true
+    [[ "${ans,,}" == "y" || "${ans,,}" == "yes" ]] || die "Aborted by operator."
     # shellcheck disable=SC2206
     local arr=( ${missing} )
     install_host_packages "${arr[@]}"
@@ -303,8 +414,10 @@ ensure_host_tools() {
 resolve_operator_choices() {
     # Install directory
     if [[ "${INTERNAL_CONTINUE}" != "true" ]]; then
-        INSTALL_DIR="$(prompt_value "Install directory" "${INSTALL_DIR}")"
+        INSTALL_DIR="$(prompt_value "Install directory" "${INSTALL_DIR}" \
+            "Where binaries and config live on this host. Recommended default is fine for most relays; change only if you keep Cardano under a custom prefix.")"
         rebind_paths
+        clarify_existing_install_dir "${INSTALL_DIR}"
     fi
 
     # Service user: prefer the node operator account (least friction for logs).
@@ -317,17 +430,13 @@ resolve_operator_choices() {
         if [[ "${ASSUME_YES}" == "true" || "${BOOTSTRAP_AUTO}" == "true" ]]; then
             SERVICE_USER="${guess}"
         else
-            echo >&2
-            echo -e "${BOLD}Service account${NC}" >&2
-            echo "Recommended: the same OS user that runs cardano-node / amaru" >&2
-            echo "(journald and logfile access then usually work without extra ACLs)." >&2
-            echo "Dedicated 'openblockperf' is fine too; we can create it if missing." >&2
-            SERVICE_USER="$(prompt_value "Service user" "${guess}")"
+            SERVICE_USER="$(prompt_value "Service user" "${guess}" \
+                "OS account for openblockperf.service. Recommended: the same user that runs the Cardano node (journald or logfile permissions then usually just work). You may use a dedicated openblockperf user; we can create it if missing.")"
         fi
     fi
     [[ -n "${SERVICE_USER}" ]] || die "SERVICE_USER is empty"
     if [[ "${SERVICE_USER}" == "root" ]]; then
-        die "Refusing to run openblockperf as root. Choose the node operator user or openblockperf."
+        die "Refusing to run openblockperf as root. Choose the Cardano node OS user or a dedicated openblockperf user."
     fi
     if [[ -z "${SERVICE_GROUP}" ]]; then
         if id "${SERVICE_USER}" &>/dev/null; then
@@ -411,13 +520,15 @@ ensure_service_user() {
             if id -nG "${SERVICE_USER}" | tr ' ' '\n' | grep -qx systemd-journal; then
                 ok "User already in systemd-journal"
             else
-                confirm_step "Add ${SERVICE_USER} to group systemd-journal (for journald log source)?"
+                confirm_step "Journal group access" \
+                    "Add ${SERVICE_USER} to group systemd-journal. Needed if blockperf reads the node via journald. Recommended: yes. Skip if you only use a dedicated logfile path."
                 usermod -aG systemd-journal "${SERVICE_USER}" || warn "Could not add to systemd-journal"
             fi
         fi
         return 0
     fi
-    confirm_step "User ${SERVICE_USER} does not exist. Create system user ${SERVICE_USER}?"
+    confirm_step "Create service user" \
+        "User ${SERVICE_USER} does not exist yet. Recommended: create it as a system account for the collector, or abort and pick the existing Cardano node OS user instead."
     useradd --system --home "${INSTALL_DIR}" --shell /usr/sbin/nologin "${SERVICE_USER}" \
         || useradd --system --home "${INSTALL_DIR}" --shell /bin/false "${SERVICE_USER}"
     SERVICE_GROUP="$(id -gn "${SERVICE_USER}")"
@@ -481,7 +592,8 @@ build_from_source() {
         fi
     fi
     work="$(mktemp -d)"
-    confirm_step "Clone https://github.com/${GITHUB_REPO}.git and cargo build --release?"
+    confirm_step "Clone and build from source" \
+        "No local checkout found. Will clone https://github.com/${GITHUB_REPO}.git and run cargo build --release. Recommended for developers only; operators should use the GitHub musl release instead of --from-source."
     git clone --depth 1 "https://github.com/${GITHUB_REPO}.git" "${work}/src"
     (cd "${work}/src" && cargo build --release --locked)
     LOCAL_BINARY="${work}/src/target/release/blockperf"
@@ -538,16 +650,13 @@ binary_source_label() {
 }
 
 print_plan() {
-    echo >&2
-    echo -e "${BOLD}OpenBlockPerf bootstrap ${INSTALLER_VERSION}${NC}" >&2
-    echo "Repo releases: https://github.com/${GITHUB_REPO}/releases" >&2
-    echo "Mode: ${MODE}" >&2
-    echo "Install dir: ${INSTALL_DIR}" >&2
-    echo "Service user: ${SERVICE_USER}:${SERVICE_GROUP}" >&2
-    echo "Binary source: $(binary_source_label)" >&2
-    echo "After binary install: blockperf init wizard (unless --skip-init)" >&2
-    echo "Day-2 updates: blockperf update (no shell script)" >&2
-    echo >&2
+    print_step "Installation Plan"
+    echo "  Mode:          ${MODE}" >&2
+    echo "  Install dir:   ${INSTALL_DIR}" >&2
+    echo "  Service user:  ${SERVICE_USER}:${SERVICE_GROUP}" >&2
+    echo "  Binary source: $(binary_source_label)" >&2
+    echo "  Host tools:    curl|wget, tar, sha256sum, systemctl (checked)" >&2
+    echo "  Next:          blockperf init (node unit, log source, systemd)" >&2
 }
 
 main() {
@@ -557,9 +666,23 @@ main() {
     API_KEY="${API_KEY:-${OPENBLOCKPERF_API_KEY:-}}"
 
     if [[ "${INTERNAL_CONTINUE}" != "true" ]]; then
+        print_welcome
         resolve_operator_choices
+        ensure_host_tools
+        if [[ "${MODE}" == "remove" ]]; then
+            print_plan
+            confirm_step "Confirm removal plan" \
+                "This will stop openblockperf.service and remove managed binary, wrapper, and unit. Config is kept unless --purge-config was passed. Continuing requires elevated sudo rights; the sudo password prompt follows immediately."
+            need_root
+            remove_installation
+            exit 0
+        fi
         print_plan
-        confirm_step "Start bootstrap with these settings?"
+        confirm_step "Confirm installation plan" \
+            "Review the installation plan above. Continuing requires elevated sudo rights for the service user, install directory, binary, and PATH wrapper. Recommended: continue if the plan looks right; the sudo password prompt follows immediately."
+        # Plan confirmation is the last gate; elevate now without another question.
+        BOOTSTRAP_AUTO="true"
+        need_root
     else
         # Values already chosen before sudo re-exec.
         [[ -n "${SERVICE_USER}" ]] || die "SERVICE_USER missing after sudo re-exec"
@@ -571,25 +694,22 @@ main() {
             fi
         fi
         rebind_paths
+        echo >&2
+        echo -e "${BOLD}${CYAN}### OpenBlockPerf bootstrap ${INSTALLER_VERSION} ###${NC} (continuing with sudo)" >&2
+        ensure_host_tools
     fi
 
     if [[ "${MODE}" == "remove" ]]; then
-        need_root
-        confirm_step "Remove OpenBlockPerf binary, wrapper, and unit?"
+        # Reached via sudo re-exec after removal plan was confirmed.
         remove_installation
         exit 0
     fi
 
-    # Quiet success; only prompts if packages are missing (then needs sudo).
-    ensure_host_tools
-
     if [[ "${MODE}" == "update" ]]; then
-        need_root
         if [[ ! -x "${BIN_PATH}" ]]; then
             warn "No existing binary; installing first"
             MODE="install"
         else
-            confirm_step "Run: ${BIN_PATH} update --yes ?"
             local uargs=(update --install-dir "${INSTALL_DIR}" --yes)
             [[ -n "${RELEASE_VERSION}" ]] && uargs+=(--version "${RELEASE_VERSION}")
             [[ "${ALLOW_BETA}" == "true" ]] && uargs+=(--allow-beta)
@@ -597,24 +717,27 @@ main() {
         fi
     fi
 
-    need_root
-    confirm_step "Prepare service user ${SERVICE_USER} and install directory ${INSTALL_DIR}?"
+    confirm_step "Prepare service user and install directory" \
+        "Creates ${INSTALL_DIR} if needed and ensures user ${SERVICE_USER} exists (and journal access when useful). Recommended: yes."
     ensure_service_user
     mkdir -p "${BIN_DIR}"
     chown "${SERVICE_USER}:${SERVICE_GROUP}" "${INSTALL_DIR}" || true
 
     if [[ "${FROM_SOURCE}" == "true" ]]; then
-        confirm_step "Build blockperf from source?"
+        confirm_step "Build from source" \
+            "Requires a local Rust toolchain. Recommended only for developers; operators should use the GitHub musl release."
         build_from_source
     fi
 
     if [[ -n "${LOCAL_BINARY}" ]]; then
-        confirm_step "Install local binary ${LOCAL_BINARY} → ${BIN_PATH}?"
+        confirm_step "Install local binary" \
+            "Copies ${LOCAL_BINARY} → ${BIN_PATH}. Recommended for field tests before a release is published."
         [[ -x "${LOCAL_BINARY}" ]] || die "LOCAL_BINARY not executable: ${LOCAL_BINARY}"
         LOCAL_BUILD_FLAG="true"
         install_binary_file "${LOCAL_BINARY}"
     else
-        confirm_step "Download and verify latest stable musl release from GitHub?"
+        confirm_step "Download release" \
+            "Download and verify the latest stable musl release from GitHub Releases (SHA256SUMS). Recommended for production relays."
         tmp="$(mktemp -d)"
         # shellcheck disable=SC2064
         trap "rm -rf '${tmp}'" RETURN
@@ -622,7 +745,8 @@ main() {
         install_binary_file "${extracted}"
     fi
 
-    confirm_step "Write PATH wrapper ${WRAPPER_COMMAND}?"
+    confirm_step "Write PATH wrapper" \
+        "Adds ${WRAPPER_COMMAND} pointing at the managed binary and config. Recommended: yes."
     write_wrapper
     [[ -d "${INSTALL_DIR}/venv" ]] && rm -rf "${INSTALL_DIR}/venv" && ok "Removed legacy venv"
 
@@ -631,7 +755,8 @@ main() {
         exit 0
     fi
 
-    confirm_step "Run blockperf init wizard now?"
+    confirm_step "Run init wizard" \
+        "Init discovers your node unit and log source, writes config.json and openblockperf.service (After=/PartOf= the node), then starts the collector. Recommended: yes."
     run_init_handoff
 }
 
