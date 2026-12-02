@@ -304,7 +304,10 @@ impl ApiClient {
         let status = resp.status();
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
-            return Err(anyhow!("IP proof HTTP {status}: {text}"));
+            return Err(anyhow!(
+                "IP proof HTTP {status}: {text} (sent X-Hostname={:?}, family={family}, url={url})",
+                self.settings.node_name
+            ));
         }
         Ok(resp.json().await?)
     }
@@ -356,7 +359,10 @@ impl ApiClient {
         let status = resp.status();
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
-            return Err(anyhow!("IP registration HTTP {status}: {text}"));
+            return Err(anyhow!(
+                "IP registration HTTP {status}: {text} (sent X-Hostname={:?}, force={force}, update_ip={update_ip}, url={url})",
+                self.settings.node_name
+            ));
         }
         Ok(resp.json().await?)
     }
@@ -371,6 +377,9 @@ impl ApiClient {
         HashMap<String, IpProofResponse>,
         bool,
     )> {
+        crate::config::validate_node_name(&self.settings.node_name).map_err(|e| {
+            anyhow!("{e}; fix node_name in config (sent as X-Hostname) before register-ip")
+        })?;
         let proofs = self.collect_ip_proofs().await;
         let tokens: Vec<String> = ["v4", "v6"]
             .iter()

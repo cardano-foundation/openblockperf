@@ -1,16 +1,20 @@
 //! OpenBlockPerf CLI (`blockperf`).
 
 use anyhow::{anyhow, bail, Result};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
+use clap_complete::{generate, Shell};
 use openblockperf::apiclient::ApiClient;
 use openblockperf::app::{Blockperf, CLIENT_VERSION};
 use openblockperf::calidus::sign_challenge_from_skey_file;
-use openblockperf::config::{env_filter_for_settings, load_settings, CliOverrides};
+use openblockperf::config::{
+    env_filter_for_settings, load_settings, validate_node_name, CliOverrides,
+};
 use openblockperf::doctor::{default_service_config_path, run_doctor, DoctorOptions};
 use openblockperf::init_cmd::{run_init, InitOptions};
 use openblockperf::install_paths::{BinaryProvenance, InstallLayout, DEFAULT_INSTALL_DIR};
 use openblockperf::release_check::print_cli_update_banner;
 use openblockperf::update_cmd::{run_update, UpdateOptions};
+use std::io;
 use std::path::PathBuf;
 use tracing::info;
 
@@ -140,6 +144,11 @@ enum Commands {
         #[arg(long)]
         update_ip: bool,
     },
+    /// Generate shell tab-completion script (bash/zsh/fish)
+    Completions {
+        #[arg(value_enum)]
+        shell: Shell,
+    },
 }
 
 fn overrides_from(
@@ -169,6 +178,11 @@ async fn main() -> Result<()> {
     match &cli.command {
         Commands::Version => {
             println!("openblockperf {CLIENT_VERSION}");
+            return Ok(());
+        }
+        Commands::Completions { shell } => {
+            let mut cmd = Cli::command();
+            generate(*shell, &mut cmd, "blockperf", &mut io::stdout());
             return Ok(());
         }
         Commands::Update {
@@ -265,7 +279,9 @@ async fn main() -> Result<()> {
     }
 
     match cli.command {
-        Commands::Version | Commands::Update { .. } => unreachable!(),
+        Commands::Version | Commands::Update { .. } | Commands::Completions { .. } => {
+            unreachable!()
+        }
         Commands::Run { .. } => {
             info!(
                 network = settings.network.as_str(),
@@ -381,6 +397,11 @@ async fn main() -> Result<()> {
                      or OPENBLOCKPERF_API_KEY."
                 );
             }
+            validate_node_name(&settings.node_name)?;
+            println!(
+                "Using node_name / X-Hostname: {:?} (must match [a-z0-9_-], 1-64 chars)",
+                settings.node_name
+            );
             let mut api = ApiClient::new(settings, false).await?;
             if let Some(url) = api.selected_base_url() {
                 println!("API URL: {url}");

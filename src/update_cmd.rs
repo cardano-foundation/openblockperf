@@ -5,7 +5,7 @@ use crate::install_paths::{
     verify_sha256sums, BinaryProvenance, InstallLayout, InstallProvenance, UpdateLock,
 };
 use crate::release_check::{
-    archive_name_for_tag, check_github_releases, ParsedVersion, GITHUB_REPO,
+    check_github_releases, resolve_archive_name, ParsedVersion, GITHUB_REPO,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
@@ -324,7 +324,8 @@ async fn resolve_github_candidate(opts: &UpdateOptions) -> Result<Candidate> {
         bail!("refusing prerelease {tag}; pass --allow-beta");
     }
 
-    let archive_name = archive_name_for_tag(&tag)?;
+    let names: Vec<String> = release.assets.iter().map(|a| a.name.clone()).collect();
+    let archive_name = resolve_archive_name(&tag, &names)?;
     let asset = release
         .assets
         .iter()

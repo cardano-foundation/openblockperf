@@ -82,7 +82,13 @@ jobs:
           ldd "$BIN" 2>&1 | head -5 || true
       - name: Pack archive
         run: |
-          TAG="v${{ steps.version.outputs.version }}"
+          # Prefer the git tag name so -beta / -pre stays in the asset filename.
+          # (set-version --print after stamp must also preserve -pre; see contrib/set-version.sh)
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v${{ steps.version.outputs.version }}"
+          fi
           ARCH="${{ matrix.target }}"
           STAGE="blockperf-${TAG}-${ARCH}"
           mkdir -p "dist/${STAGE}"
@@ -90,6 +96,7 @@ jobs:
           cp LICENSE "dist/${STAGE}/" 2>/dev/null || true
           tar -C dist -czf "dist/${STAGE}.tar.gz" "${STAGE}"
           (cd dist && sha256sum "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256")
+          echo "Packed ${STAGE}.tar.gz"
       - uses: actions/upload-artifact@v4
         with:
           name: blockperf-${{ matrix.target }}

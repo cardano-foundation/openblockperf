@@ -113,7 +113,14 @@ if [[ "$MODE" == "print-date" ]]; then
 fi
 
 if [[ "$MODE" == "print" ]]; then
-  echo "$NEW_VERSION"
+  # With --from-tag / explicit rebuild inputs, print the computed version.
+  # Otherwise report Cargo.toml as-is so a prior stamp that included -beta
+  # (or other pre) is not stripped when CI runs `--print` after `--from-tag`.
+  if [[ -n "$FROM_TAG" ]]; then
+    echo "$NEW_VERSION"
+  else
+    echo "$CURRENT"
+  fi
   exit 0
 fi
 

@@ -139,7 +139,15 @@ pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()
         println!("dry-run: no files written");
         return Ok(());
     }
-    if !opts.yes && !confirm("Apply these changes?")? {
+    if !opts.yes
+        && !confirm_yn(
+            "Apply these changes",
+            "Write config.json, install the systemd unit, and enable/restart openblockperf.service.",
+            "none (one-time setup)",
+            true,
+            "Apply?",
+        )?
+    {
         bail!("aborted");
     }
 
@@ -230,16 +238,29 @@ pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()
         layout.config_file.display(),
         layout.bin_path.display()
     );
+
+    maybe_install_shell_completion(&layout.bin_path, opts.yes)?;
+
+    println!();
+    println!("### Registration (next step) ###");
+    println!(
+        "IP registration (`blockperf register-ip`) is the easy path: no pool keys required. \
+         It binds an API key to this relay's public IP(s). Observed data for that key is \
+         available only for this IP-registered relay."
+    );
+    println!(
+        "Calidus registration (`blockperf register-calidus --pool-id … --calidus-skey …`) \
+         signs a challenge with your pool's Calidus key. That API key can group observations \
+         and insights across the pool and its relays."
+    );
     if settings.api_key.is_none() {
         println!(
-            "no api_key yet: run `blockperf register-ip` or `blockperf register-calidus` \
-             after reviewing doctor output"
+            "No api_key in config yet. Recommended next: `blockperf register-ip` \
+             (node_name / X-Hostname must be {:?}).",
+            settings.node_name
         );
     } else {
-        println!(
-            "registration: use `blockperf register-ip` or `blockperf register-calidus` \
-             if you need to renew identity"
-        );
+        println!("api_key already present; re-run register-ip / register-calidus only to renew.");
     }
     Ok(())
 }
@@ -255,6 +276,7 @@ fn apply_init_overrides(settings: &mut AppSettings, opts: &InitOptions) -> Resul
     if let Some(n) = &opts.node_name {
         if !n.trim().is_empty() {
             settings.node_name = n.trim().to_string();
+            crate::config::validate_node_name(&settings.node_name)?;
         }
     }
     if let Some(u) = &opts.node_systemd_unit {
@@ -462,12 +484,11 @@ fn run_interactive_wizard(settings: &mut AppSettings, opts: &InitOptions) -> Res
             Network::parse(raw.trim()).ok_or_else(|| anyhow::anyhow!("invalid network {raw}"))?;
     }
 
-    // 5) Node name (operator label)
+    // 5) Node name (operator label / X-Hostname)
     if opts.node_name.is_none() {
-        let raw = prompt_line("Operator node name label", &settings.node_name)?;
-        if !raw.trim().is_empty() {
-            settings.node_name = raw.trim().to_string();
-        }
+        prompt_node_name(settings)?;
+    } else {
+        crate::config::validate_node_name(&settings.node_name)?;
     }
 
     // 6) Features (each default Yes; operator may opt out)
@@ -478,70 +499,132 @@ fn run_interactive_wizard(settings: &mut AppSettings, opts: &InitOptions) -> Res
     Ok(())
 }
 
+fn prompt_node_name(settings: &mut AppSettings) -> Result<()> {
+    use crate::config::{sanitize_node_name_candidate, validate_node_name};
+
+    println!();
+    println!("### node_name ###");
+    println!(
+        "Label sent as X-Hostname on registration and telemetry. Backend requires \
+         [a-z0-9_-] only (1-64 chars, start/end alphanumeric). Uppercase is rejected."
+    );
+    loop {
+        let default = if validate_node_name(&settings.node_name).is_ok() {
+            settings.node_name.clone()
+        } else {
+            sanitize_node_name_candidate(&settings.node_name)
+        };
+        let raw = prompt_line("node_name", &default)?;
+        let candidate = raw.trim();
+        match validate_node_name(candidate) {
+            Ok(()) => {
+                settings.node_name = candidate.to_string();
+                return Ok(());
+            }
+            Err(e) => {
+                let suggestion = sanitize_node_name_candidate(candidate);
+                println!("Invalid: {e}");
+                if suggestion != candidate
+                    && confirm_yn(
+                        "Use sanitized name",
+                        &format!("Suggested node_name: {suggestion}"),
+                        "none",
+                        true,
+                        "Use?",
+                    )?
+                {
+                    settings.node_name = suggestion;
+                    return Ok(());
+                }
+                println!("Please enter a valid node_name.");
+            }
+        }
+    }
+}
+
 fn prompt_feature_flags(settings: &mut AppSettings) -> Result<()> {
     use crate::config::CheckUpdates;
 
     println!();
     println!("### Features ###");
-    println!("Each feature is low impact; default is Yes. Answer n to opt out.");
+    println!("Choose individually what blockperf should observe for you.");
+    println!("Default is Yes; answer n to opt out.");
     println!();
 
-    settings.features.block_sample = confirm_default_yes(
-        "Enable block_sample?",
-        "Collect block propagation samples (header/fetch/adopt timing) and submit them to the edge. Resource impact: negligible (log parse already running).",
+    settings.features.block_sample = confirm_feature(
+        "block_sample",
+        "Collect block propagation samples (header / fetch / adopt timing).",
+        "negligible (log parse already running)",
+        true,
     )?;
 
     let peer_default = settings.features.peer_events;
-    settings.features.peer_events = if peer_default {
-        confirm_default_yes(
-            "Enable peer_events?",
-            "Track peer connection lifecycle (open/temperature/close) and submit peer sessions. Resource impact: low (in-memory peer map).",
-        )?
-    } else {
-        // Amaru product default is off; still ask, but default No.
-        confirm_default_no(
-            "Enable peer_events?",
-            "Track peer connection lifecycle (open/temperature/close) and submit peer sessions. Resource impact: low. Recommended off for Amaru until its network stack emits these signals.",
-        )?
-    };
-
-    settings.features.node_stats = confirm_default_yes(
-        "Enable node_stats?",
-        "Periodically collect node process version/RSS (and related) and submit to the edge. Resource impact: negligible (hourly by default).",
+    settings.features.peer_events = confirm_feature(
+        "peer_events",
+        if peer_default {
+            "Track peer connection lifecycle (open / temperature / close)."
+        } else {
+            "Track peer connection lifecycle (open / temperature / close). \
+             Recommended off for Amaru until its network stack emits these signals."
+        },
+        "low (in-memory peer map)",
+        peer_default,
     )?;
 
-    settings.features.host_stats = confirm_default_yes(
-        "Enable host_stats?",
-        "Periodically collect host CPU/memory/disk usage and submit to the edge. Resource impact: negligible (hourly by default).",
+    settings.features.node_stats = confirm_feature(
+        "node_stats",
+        "Periodically collect node process version / RSS (and related).",
+        "negligible (hourly by default)",
+        true,
+    )?;
+
+    settings.features.host_stats = confirm_feature(
+        "host_stats",
+        "Periodically collect host CPU / memory / disk usage.",
+        "negligible (hourly by default)",
+        true,
     )?;
 
     if settings.features.peer_events {
-        settings.features.peer_traceroute = confirm_default_yes(
-            "Enable peer_traceroute?",
-            "Enrich peer_events with TCP traceroute toward remotes when available. Resource impact: low-moderate (extra probes). Requires peer_events.",
+        settings.features.peer_traceroute = confirm_feature(
+            "peer_traceroute",
+            "Enrich peer_events with TCP traceroute toward remotes when available. Requires peer_events.",
+            "low-moderate (extra probes)",
+            true,
         )?;
     } else {
         settings.features.peer_traceroute = false;
     }
     settings.peer_traceroute_enabled = settings.features.peer_traceroute;
 
-    if confirm_default_yes(
-        "Enable obfuscate_internal_ips?",
-        "Rewrite listed/internal addresses to 0.0.0.0 or :: before submit so private endpoints are not uploaded raw. Resource impact: none. With an empty list, only addresses you add later are rewritten.",
+    if confirm_feature(
+        "obfuscate_internal_ips",
+        "Blockperf does mask every private/internal IP to 0.0.0.0. \
+         Add additional public IPs you want obfuscated as well.",
+        "none",
+        true,
     )? {
-        // Keep any existing list; ensure key is present. Operators can edit config later.
-        if settings.obfuscate_internal_ips.is_empty() {
-            println!("  (list empty for now; add addresses in config if needed)");
-        }
+        let existing = settings.obfuscate_internal_ips.join(",");
+        let raw = prompt_line(
+            "Extra public IPs to obfuscate (comma-separated, empty = none yet)",
+            &existing,
+        )?;
+        settings.obfuscate_internal_ips = raw
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
     } else {
         settings.obfuscate_internal_ips.clear();
     }
 
     println!();
-    println!("check_updates controls GitHub Releases checks for newer blockperf builds.");
-    println!("  off     — never check");
-    println!("  notify  — log/CLI banner when a newer stable exists (recommended)");
-    println!("  auto    — attempt `blockperf update --yes` on newer stable; notify on failure");
+    println!("### check_updates ###");
+    println!("Controls GitHub Releases checks for newer blockperf builds.");
+    println!("  off     - never check");
+    println!("  notify  - log/CLI banner when a newer stable exists (recommended)");
+    println!("  auto    - attempt `blockperf update --yes` on newer stable; notify on failure");
+    println!("Resource impact: negligible (periodic HTTPS check)");
     let raw = prompt_line(
         "check_updates (off|notify|auto)",
         settings.check_updates.as_str(),
@@ -550,6 +633,67 @@ fn prompt_feature_flags(settings: &mut AppSettings) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("check_updates must be off|notify|auto, got {raw:?}"))?;
 
     Ok(())
+}
+
+fn maybe_install_shell_completion(bin: &Path, assume_yes: bool) -> Result<()> {
+    if assume_yes {
+        return Ok(());
+    }
+    if !confirm_feature(
+        "Shell tab completion",
+        "Install bash completion for `blockperf` (subcommands and flags).",
+        "none",
+        true,
+    )? {
+        return Ok(());
+    }
+    let out = Command::new(bin)
+        .args(["completions", "bash"])
+        .output()
+        .with_context(|| format!("run {} completions bash", bin.display()))?;
+    if !out.status.success() {
+        warn_init(&format!(
+            "completions generation failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+        return Ok(());
+    }
+    let body = String::from_utf8_lossy(&out.stdout);
+    let candidates = [
+        PathBuf::from("/etc/bash_completion.d/blockperf"),
+        dirs_completion_user_path(),
+    ];
+    for path in &candidates {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        match write_text_atomic(path, &body) {
+            Ok(()) => {
+                println!(
+                    "Wrote bash completion to {}. Open a new shell or `source {}`.",
+                    path.display(),
+                    path.display()
+                );
+                return Ok(());
+            }
+            Err(e) => {
+                warn_init(&format!("could not write {}: {e}", path.display()));
+            }
+        }
+    }
+    println!("Could not install completion file; run: blockperf completions bash");
+    Ok(())
+}
+
+fn dirs_completion_user_path() -> PathBuf {
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home).join(".local/share/bash-completion/completions/blockperf");
+    }
+    PathBuf::from("blockperf.bash")
+}
+
+fn warn_init(msg: &str) {
+    eprintln!("[WARN] {msg}");
 }
 
 fn resolve_node_kind(settings: &mut AppSettings) -> Result<()> {
@@ -841,44 +985,36 @@ fn prompt_line(prompt: &str, default: &str) -> Result<String> {
     }
 }
 
-fn confirm(prompt: &str) -> Result<bool> {
-    print!("{prompt} [y/N] ");
-    let _ = io::stdout().flush();
-    let mut line = String::new();
-    io::stdin().read_line(&mut line)?;
-    Ok(matches!(
-        line.trim().to_ascii_lowercase().as_str(),
-        "y" | "yes"
-    ))
+/// Marked feature step: title → explanation → resource impact → Enable?
+fn confirm_feature(title: &str, explain: &str, impact: &str, default_yes: bool) -> Result<bool> {
+    confirm_yn(title, explain, impact, default_yes, "Enable?")
 }
 
-fn confirm_default_yes(title: &str, explain: &str) -> Result<bool> {
+/// Marked step: title → explanation → resource impact → custom question.
+fn confirm_yn(
+    title: &str,
+    explain: &str,
+    impact: &str,
+    default_yes: bool,
+    question: &str,
+) -> Result<bool> {
     println!();
     println!("### {title} ###");
     println!("{explain}");
-    print!("Proceed? [Y/n] ");
+    println!("Resource impact: {impact}");
+    if default_yes {
+        print!("{question} [Y/n] ");
+    } else {
+        print!("{question} [y/N] ");
+    }
     let _ = io::stdout().flush();
     let mut line = String::new();
     io::stdin().read_line(&mut line)?;
     let t = line.trim().to_ascii_lowercase();
     if t.is_empty() {
-        return Ok(true);
+        return Ok(default_yes);
     }
     Ok(matches!(t.as_str(), "y" | "yes"))
-}
-
-fn confirm_default_no(title: &str, explain: &str) -> Result<bool> {
-    println!();
-    println!("### {title} ###");
-    println!("{explain}");
-    print!("Proceed? [y/N] ");
-    let _ = io::stdout().flush();
-    let mut line = String::new();
-    io::stdin().read_line(&mut line)?;
-    Ok(matches!(
-        line.trim().to_ascii_lowercase().as_str(),
-        "y" | "yes"
-    ))
 }
 
 #[cfg(test)]

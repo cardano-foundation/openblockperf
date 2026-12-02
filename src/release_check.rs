@@ -202,6 +202,35 @@ pub fn archive_name_for_tag(tag: &str) -> Result<String> {
     Ok(format!("blockperf-{tag}-{}.tar.gz", target_triple()?))
 }
 
+/// Prefer `blockperf-<tag>-<triple>.tar.gz`; if absent (legacy beta CI quirk that
+/// dropped `-pre` from the asset name), accept `blockperf-<tag-without-pre>-…`
+/// or any matching musl archive for this arch in `asset_names`.
+pub fn resolve_archive_name(tag: &str, asset_names: &[String]) -> Result<String> {
+    let primary = archive_name_for_tag(tag)?;
+    if asset_names.iter().any(|n| n == &primary) {
+        return Ok(primary);
+    }
+    let tag = if tag.starts_with('v') {
+        tag.to_string()
+    } else {
+        format!("v{tag}")
+    };
+    let base = tag.split('-').next().unwrap_or(tag.as_str());
+    let alt = format!("blockperf-{base}-{}.tar.gz", target_triple()?);
+    if alt != primary && asset_names.iter().any(|n| n == &alt) {
+        return Ok(alt);
+    }
+    let triple = target_triple()?;
+    let suffix = format!("-{triple}.tar.gz");
+    if let Some(found) = asset_names
+        .iter()
+        .find(|n| n.starts_with("blockperf-") && n.ends_with(&suffix))
+    {
+        return Ok(found.clone());
+    }
+    anyhow::bail!("release {tag} has no asset matching {primary} (or arch fallback)")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,5 +272,15 @@ mod tests {
             latest_beta: None,
         };
         assert!(n.banner_lines().is_none());
+    }
+
+    #[test]
+    fn resolve_archive_falls_back_when_pre_stripped() {
+        let triple = target_triple().unwrap();
+        let stripped = format!("blockperf-v3.11.261202-{triple}.tar.gz");
+        let names = vec![stripped.clone(), "SHA256SUMS".into()];
+        // Primary would be …-beta-…; published asset dropped -beta (CI quirk).
+        let got = resolve_archive_name("v3.11.261202-beta", &names).unwrap();
+        assert_eq!(got, stripped);
     }
 }

@@ -226,14 +226,16 @@ usage() {
     cat <<EOF
 OpenBlockPerf bootstrap ${INSTALLER_VERSION}
 
-  --install / --update / --remove
+  --install             First-touch bootstrap + init (default)
+  --update              Refresh this installer script if newer, then blockperf update
+  --remove              Confirm install dir, then wipe unit + wrapper + install dir
   --yes                 Non-interactive
   --dry-run             Hand off to init --dry-run
   --from-source         cargo build (requires rustc/cargo)
   --binary PATH         Use existing binary (LOCAL_BINARY)
   --allow-beta          Allow beta/prerelease GitHub assets
   --skip-init           Stop after binary install
-  --purge-config        With --remove, delete config.json
+  --purge-config        Deprecated with --remove (full wipe always deletes config)
   --install-dir DIR
   --user-context USER   OS account for openblockperf.service (prefer node user)
   --node-kind haskell|amaru
@@ -481,6 +483,43 @@ obp_download() {
     fi
 }
 
+# Resolve archive filename for a release tag (handles CI naming quirks).
+# Prefer blockperf-<tag>-<arch>.tar.gz; if missing, use SHA256SUMS / strip -pre.
+obp_resolve_archive_name() {
+    local tag="$1" arch="$2" url_base="$3" dest_dir="$4"
+    local primary alt sums
+    primary="blockperf-${tag}-${arch}.tar.gz"
+    # Strip first -pre segment for asset-name fallback (e.g. v3.11.261202-beta → v3.11.261202).
+    alt="blockperf-${tag%%-*}-${arch}.tar.gz"
+    if [[ "${alt}" == "${primary}" ]]; then
+        alt=""
+    fi
+
+    obp_download "${url_base}/SHA256SUMS" "${dest_dir}/SHA256SUMS"
+    sums="${dest_dir}/SHA256SUMS"
+
+    if grep -Eq "[[:space:]]${primary}\$" "${sums}"; then
+        echo "${primary}"
+        return 0
+    fi
+    if [[ -n "${alt}" ]] && grep -Eq "[[:space:]]${alt}\$" "${sums}"; then
+        warn "Release ${tag} ships asset ${alt} (no -pre in archive name); using that"
+        echo "${alt}"
+        return 0
+    fi
+    # Last resort: any musl archive for this arch listed in SHA256SUMS.
+    local found
+    found="$(awk -v arch="${arch}" '
+        $2 ~ ("^blockperf-.*-" arch "\\.tar\\.gz$") { print $2; exit }
+    ' "${sums}")"
+    if [[ -n "${found}" ]]; then
+        warn "Using SHA256SUMS entry ${found} for tag ${tag}"
+        echo "${found}"
+        return 0
+    fi
+    die "No matching archive in SHA256SUMS for tag ${tag} arch ${arch}"
+}
+
 # stdout: absolute path to extracted blockperf only
 obp_download_and_verify() {
     local dest_dir="$1"
@@ -491,11 +530,10 @@ obp_download_and_verify() {
         die "Latest tag ${tag} looks like beta; pass --allow-beta or set RELEASE_VERSION= to a stable tag"
     fi
     arch="$(obp_detect_arch)"
-    archive="blockperf-${tag}-${arch}.tar.gz"
     url_base="https://github.com/${GITHUB_REPO}/releases/download/${tag}"
+    archive="$(obp_resolve_archive_name "${tag}" "${arch}" "${url_base}" "${dest_dir}")"
     info "Downloading ${archive}"
     obp_download "${url_base}/${archive}" "${dest_dir}/${archive}"
-    obp_download "${url_base}/SHA256SUMS" "${dest_dir}/SHA256SUMS"
     expected="$(grep -E "[[:space:]]${archive}\$" "${dest_dir}/SHA256SUMS" | awk '{print $1}')"
     [[ -n "${expected}" ]] || die "No checksum entry for ${archive}"
     if command -v sha256sum &>/dev/null; then
@@ -601,19 +639,128 @@ build_from_source() {
 }
 
 remove_installation() {
+    info "Stopping and disabling openblockperf.service…"
     systemctl stop openblockperf.service 2>/dev/null || true
     systemctl disable openblockperf.service 2>/dev/null || true
-    rm -f "${SERVICE_FILE}" "${PREV_SERVICE_FILE}" "${WRAPPER_COMMAND}" \
-        "${BIN_PATH}" "${PREV_BIN_PATH}"
-    rm -f "${INSTALL_DIR}/install-provenance.json" "${INSTALL_DIR}/update.lock"
-    if [[ "${PURGE_CONFIG}" == "true" ]]; then
-        rm -f "${CONFIG_FILE}"
+    rm -f "${SERVICE_FILE}" "${PREV_SERVICE_FILE}"
+    rm -f "${WRAPPER_COMMAND}"
+    if [[ -d "${INSTALL_DIR}" ]]; then
+        info "Removing install directory ${INSTALL_DIR}"
+        rm -rf "${INSTALL_DIR}"
     else
-        warn "Keeping ${CONFIG_FILE} (use --purge-config to delete)"
+        warn "Install directory not present: ${INSTALL_DIR}"
     fi
     systemctl daemon-reload 2>/dev/null || true
-    rmdir "${BIN_DIR}" 2>/dev/null || true
-    ok "Remove complete"
+    ok "Remove complete (unit, wrapper, ${INSTALL_DIR})"
+}
+
+# Confirm install dir only, elevate, wipe. No install wizard.
+run_remove_mode() {
+    print_step "Remove OpenBlockPerf"
+    echo "This removes the systemd unit, PATH wrapper, and the entire install directory" >&2
+    echo "(binary, config, provenance). It does not uninstall distro packages." >&2
+    echo >&2
+    if [[ "${INTERNAL_CONTINUE}" != "true" ]]; then
+        INSTALL_DIR="$(prompt_value "Install directory to remove" "${INSTALL_DIR}" \
+            "Confirm the folder that holds this OpenBlockPerf install. Default is the usual path.")"
+        rebind_paths
+        echo >&2
+        echo "Will remove:" >&2
+        echo "  unit:    ${SERVICE_FILE}" >&2
+        echo "  wrapper: ${WRAPPER_COMMAND}" >&2
+        echo "  tree:    ${INSTALL_DIR}" >&2
+        if [[ -d "${INSTALL_DIR}" ]]; then
+            echo >&2
+            echo "Top-level contents:" >&2
+            ls -la "${INSTALL_DIR}" 2>/dev/null | head -n 25 >&2 || true
+        fi
+        confirm_step "Confirm full removal" \
+            "Irreversible wipe of the paths above. Recommended: only continue if this is the OpenBlockPerf install you intend to delete. Continuing requires sudo; the password prompt follows immediately."
+        BOOTSTRAP_AUTO="true"
+        need_root
+    fi
+    remove_installation
+}
+
+# Fetch latest blockperf-install.sh from main; replace self and re-exec if changed.
+maybe_refresh_installer() {
+    local remote_url="https://raw.githubusercontent.com/${GITHUB_REPO}/main/blockperf-install.sh"
+    local tmp remote_ver self_path
+    print_step "Installer script"
+    echo "Checking ${remote_url} for a newer bootstrap script…" >&2
+    tmp="$(mktemp)"
+    if ! obp_download "${remote_url}" "${tmp}" 2>/dev/null; then
+        rm -f "${tmp}"
+        warn "Could not download remote installer; continuing with local ${INSTALLER_VERSION}"
+        return 0
+    fi
+    remote_ver="$(grep -E '^INSTALLER_VERSION=' "${tmp}" | head -n1 | cut -d= -f2- | tr -d '"')"
+    if [[ -z "${remote_ver}" ]]; then
+        rm -f "${tmp}"
+        warn "Remote installer has no INSTALLER_VERSION; skipping self-update"
+        return 0
+    fi
+    if [[ "${remote_ver}" == "${INSTALLER_VERSION}" ]]; then
+        # Same version string: still replace if content differs (hotfixes).
+        if command -v sha256sum &>/dev/null && [[ -f "$0" ]]; then
+            local local_hash remote_hash
+            local_hash="$(sha256sum "$0" | awk '{print $1}')"
+            remote_hash="$(sha256sum "${tmp}" | awk '{print $1}')"
+            if [[ "${local_hash}" == "${remote_hash}" ]]; then
+                rm -f "${tmp}"
+                ok "Installer script up to date (${INSTALLER_VERSION})"
+                return 0
+            fi
+            info "Same version ${INSTALLER_VERSION} but content differs; offering refresh"
+        else
+            rm -f "${tmp}"
+            ok "Installer script up to date (${INSTALLER_VERSION})"
+            return 0
+        fi
+    else
+        info "Local installer ${INSTALLER_VERSION} → remote ${remote_ver}"
+    fi
+    confirm_step "Refresh installer script" \
+        "Replace this script with the copy from main (${remote_ver}) and re-run the same command. Recommended: yes before binary update."
+    self_path="$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || printf '%s' "$0")"
+    if [[ ! -w "${self_path}" ]]; then
+        rm -f "${tmp}"
+        die "Cannot write ${self_path}; re-download the installer or run from a writable path"
+    fi
+    cp "${tmp}" "${self_path}"
+    rm -f "${tmp}"
+    chmod +x "${self_path}" || true
+    ok "Wrote ${self_path} (${remote_ver}); re-executing…"
+    # Avoid update loop: mark that we already refreshed once this invocation chain.
+    exec env INSTALLER_SELF_REFRESHED=true bash "${self_path}" "${ORIG_ARGS[@]}"
+}
+
+# Streamlined day-2 update: refresh installer, then blockperf update.
+run_update_mode() {
+    print_step "Update OpenBlockPerf"
+    echo "Day-2 path: optionally refresh this bootstrap script, then run blockperf update." >&2
+    if [[ "${INTERNAL_CONTINUE}" != "true" ]]; then
+        INSTALL_DIR="$(prompt_value "Install directory" "${INSTALL_DIR}" \
+            "Folder that already holds the managed blockperf binary.")"
+        rebind_paths
+        if [[ "${INSTALLER_SELF_REFRESHED:-false}" != "true" ]]; then
+            maybe_refresh_installer
+        fi
+        if [[ ! -x "${BIN_PATH}" ]]; then
+            die "No binary at ${BIN_PATH}. Use default install mode first (omit --update)."
+        fi
+        confirm_step "Run blockperf update" \
+            "Uses the installed binary to fetch the latest release (stable unless --allow-beta / RELEASE_VERSION). Continuing may require sudo for the binary updater."
+        BOOTSTRAP_AUTO="true"
+        need_root
+    fi
+    rebind_paths
+    [[ -x "${BIN_PATH}" ]] || die "No binary at ${BIN_PATH}"
+    local uargs=(update --install-dir "${INSTALL_DIR}" --yes)
+    [[ -n "${RELEASE_VERSION}" ]] && uargs+=(--version "${RELEASE_VERSION}")
+    [[ "${ALLOW_BETA}" == "true" ]] && uargs+=(--allow-beta)
+    ok "Handing off to ${BIN_PATH} update"
+    exec "${BIN_PATH}" "${uargs[@]}"
 }
 
 run_init_handoff() {
@@ -660,23 +807,26 @@ print_plan() {
 }
 
 main() {
+    ORIG_ARGS=("$@")
     parse_args "$@"
     require_linux
     rebind_paths
     API_KEY="${API_KEY:-${OPENBLOCKPERF_API_KEY:-}}"
 
+    # Dedicated day-2 / teardown paths (no install wizard).
+    if [[ "${MODE}" == "remove" ]]; then
+        run_remove_mode
+        exit 0
+    fi
+    if [[ "${MODE}" == "update" ]]; then
+        run_update_mode
+        exit 0
+    fi
+
     if [[ "${INTERNAL_CONTINUE}" != "true" ]]; then
         print_welcome
         resolve_operator_choices
         ensure_host_tools
-        if [[ "${MODE}" == "remove" ]]; then
-            print_plan
-            confirm_step "Confirm removal plan" \
-                "This will stop openblockperf.service and remove managed binary, wrapper, and unit. Config is kept unless --purge-config was passed. Continuing requires elevated sudo rights; the sudo password prompt follows immediately."
-            need_root
-            remove_installation
-            exit 0
-        fi
         print_plan
         confirm_step "Confirm installation plan" \
             "Review the installation plan above. Continuing requires elevated sudo rights for the service user, install directory, binary, and PATH wrapper. Recommended: continue if the plan looks right; the sudo password prompt follows immediately."
@@ -684,7 +834,7 @@ main() {
         BOOTSTRAP_AUTO="true"
         need_root
     else
-        # Values already chosen before sudo re-exec.
+        # Values already chosen before sudo re-exec (install path only).
         [[ -n "${SERVICE_USER}" ]] || die "SERVICE_USER missing after sudo re-exec"
         if [[ -z "${SERVICE_GROUP}" ]]; then
             if id "${SERVICE_USER}" &>/dev/null; then
@@ -697,24 +847,6 @@ main() {
         echo >&2
         echo -e "${BOLD}${CYAN}### OpenBlockPerf bootstrap ${INSTALLER_VERSION} ###${NC} (continuing with sudo)" >&2
         ensure_host_tools
-    fi
-
-    if [[ "${MODE}" == "remove" ]]; then
-        # Reached via sudo re-exec after removal plan was confirmed.
-        remove_installation
-        exit 0
-    fi
-
-    if [[ "${MODE}" == "update" ]]; then
-        if [[ ! -x "${BIN_PATH}" ]]; then
-            warn "No existing binary; installing first"
-            MODE="install"
-        else
-            local uargs=(update --install-dir "${INSTALL_DIR}" --yes)
-            [[ -n "${RELEASE_VERSION}" ]] && uargs+=(--version "${RELEASE_VERSION}")
-            [[ "${ALLOW_BETA}" == "true" ]] && uargs+=(--allow-beta)
-            exec "${BIN_PATH}" "${uargs[@]}"
-        fi
     fi
 
     confirm_step "Prepare service user and install directory" \

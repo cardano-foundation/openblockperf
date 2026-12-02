@@ -61,6 +61,57 @@ impl Network {
 
 pub const DEFAULT_API_SRV: &str = "_obpf._tcp.network.cardano.org";
 
+/// Backend `X-Hostname` / `node_name` rule (registration + telemetry).
+/// Matches: 1–64 chars, `[a-z0-9_-]`, start and end alphanumeric.
+pub fn validate_node_name(name: &str) -> Result<()> {
+    let n = name.trim();
+    if n.is_empty() || n.len() > 64 {
+        bail!(
+            "node_name must be 1..=64 characters (got len {}); \
+             allowed: [a-z0-9_-], start/end alphanumeric",
+            n.len()
+        );
+    }
+    let bytes = n.as_bytes();
+    let start_ok = bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit();
+    let end_ok = bytes[n.len() - 1].is_ascii_lowercase() || bytes[n.len() - 1].is_ascii_digit();
+    let mid_ok = n
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+    if !start_ok || !end_ok || !mid_ok {
+        bail!(
+            "node_name {n:?} is invalid for X-Hostname: use [a-z0-9_-] only \
+             (1-64 chars, start/end alphanumeric). Example fix: {:?}",
+            sanitize_node_name_candidate(n)
+        );
+    }
+    Ok(())
+}
+
+/// Best-effort lowercase + replace invalid chars for a suggested node_name.
+pub fn sanitize_node_name_candidate(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    let mut out = String::with_capacity(lower.len());
+    for c in lower.chars() {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-' {
+            out.push(c);
+        } else if c == '.' || c == ' ' {
+            out.push('-');
+        }
+    }
+    while out.starts_with('_') || out.starts_with('-') {
+        out.remove(0);
+    }
+    while out.ends_with('_') || out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        "node".into()
+    } else {
+        out.chars().take(64).collect()
+    }
+}
+
 /// How the client reacts to newer GitHub Releases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CheckUpdates {
@@ -187,6 +238,8 @@ impl Default for AppSettings {
             node_name: hostname::get()
                 .ok()
                 .and_then(|h| h.into_string().ok())
+                .map(|h| sanitize_node_name_candidate(&h))
+                .filter(|h| validate_node_name(h).is_ok())
                 .unwrap_or_else(|| "unknown".into()),
             node_unit_name: "cardano-tracer".into(),
             node_systemd_unit: String::new(),
@@ -220,6 +273,7 @@ impl AppSettings {
     }
 
     pub fn validate(&self) -> Result<()> {
+        validate_node_name(&self.node_name)?;
         if self.block_sample_check_interval == 0 {
             bail!("block_sample_check_interval must be >= 1");
         }
@@ -902,6 +956,15 @@ mod tests {
         assert_eq!(CheckUpdates::parse("off"), Some(CheckUpdates::Off));
         assert_eq!(CheckUpdates::parse("auto"), Some(CheckUpdates::Auto));
         assert!(CheckUpdates::parse("nope").is_none());
+    }
+
+    #[test]
+    fn node_name_rules_match_backend_hostname() {
+        assert!(validate_node_name("cwebpro").is_ok());
+        assert!(validate_node_name("cwebPro").is_err()); // uppercase rejected
+        assert!(validate_node_name("relay_1").is_ok());
+        assert!(validate_node_name("-bad").is_err());
+        assert_eq!(sanitize_node_name_candidate("cwebPro"), "cwebpro");
     }
 
     #[test]
