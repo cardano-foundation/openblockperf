@@ -651,11 +651,20 @@ fn analyze_lines(settings: &AppSettings, lines: &[Value], report: &mut DoctorRep
             detail: "recognized node logs but no block propagation or peer session signals in window"
                 .into(),
             next_action: Some(match report.detected_node.as_str() {
-                "amaru" => format!(
-                    "set {} and {}, restart Amaru",
-                    node_logging::AMARU_LOG_JSON_HINT,
-                    node_logging::AMARU_TRACE_HINT
-                ),
+                "amaru" => {
+                    if node_logging::ENFORCE_AMARU_TRACE {
+                        format!(
+                            "set {} and {}, restart Amaru",
+                            node_logging::AMARU_LOG_JSON_HINT,
+                            node_logging::AMARU_TRACE_HINT
+                        )
+                    } else {
+                        format!(
+                            "confirm {} (leave AMARU_TRACE at Amaru defaults for now), restart Amaru, widen window",
+                            node_logging::AMARU_LOG_JSON_HINT
+                        )
+                    }
+                }
                 _ => {
                     "confirm TraceOptions / cardano-tracer emit ChainSync/BlockFetch and HandshakeSuccess"
                         .into()
@@ -934,14 +943,19 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(report.log_format, LogFormat::AmaruJson);
-        assert!(report
+        let trace_cfg_err = report
             .findings
             .iter()
-            .any(|f| { f.topic == "amaru_trace" && f.kind == EvidenceKind::ConfigError }));
-        assert!(report
-            .logging_readiness
-            .as_ref()
-            .is_some_and(|r| r.has_config_error));
+            .any(|f| f.topic == "amaru_trace" && f.kind == EvidenceKind::ConfigError);
+        if node_logging::ENFORCE_AMARU_TRACE {
+            assert!(trace_cfg_err);
+            assert!(report
+                .logging_readiness
+                .as_ref()
+                .is_some_and(|r| r.has_config_error));
+        } else {
+            assert!(!trace_cfg_err);
+        }
     }
 
     #[tokio::test]

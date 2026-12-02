@@ -19,7 +19,7 @@ installer is only the first-touch bootstrap: obtain and verify a binary
 
 | Field | Role |
 |-------|------|
-| `node_systemd_unit` | Selected node unit (`After=` / `PartOf=` + discovery); prompt is kind-specific after `node_kind` |
+| `node_systemd_unit` | Selected node unit (`After=` / `BindsTo=` / `PartOf=` + discovery); prompt is kind-specific after `node_kind` |
 | `node_unit_name` | Journal source unit when `tracer_log_file` is unset |
 | `logfile_host_filter` | File-mode content filter (empty = accept all) |
 | `local_addr` / `local_port` | Fallback local endpoint identity for peer / block_sample payloads (not a connect target to the node) |

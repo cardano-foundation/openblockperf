@@ -29,7 +29,7 @@ Flow:
    `/opt/cardano/openblockperf`, write `/usr/local/bin/blockperf`, ensure
    service user.
 2. **`blockperf init`** — wizard for node unit, journal vs logfile, network;
-   writes `config.json` and `openblockperf.service` with `After=` / `PartOf=`
+   writes `config.json` and `openblockperf.service` with `After=` / `BindsTo=` / `PartOf=`
    on the node unit.
 3. **Registration** — separate: `blockperf register-ip` or
    `register-calidus`.
@@ -82,7 +82,7 @@ Default: `/opt/cardano/openblockperf/config.json` (`chmod 640`).
 
 | Field | Role |
 |-------|------|
-| `node_systemd_unit` | Node unit for `After=` / `PartOf=` |
+| `node_systemd_unit` | Node unit for `After=` / `BindsTo=` / `PartOf=` |
 | `node_unit_name` | Journal unit when not using a logfile |
 | `logfile_host_filter` | File-mode host filter (empty = all) |
 | `tracer_log_file` | `null` = journald; path = logfile mode |

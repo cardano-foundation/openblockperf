@@ -14,6 +14,17 @@ use tracing::{debug, warn};
 
 const STARTUP_MARKER: &str = r#""ns":"Net.Server.Local.Started""#;
 
+fn truncate_for_log(s: &str, max_chars: usize) -> String {
+    let collapsed: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let trimmed = collapsed.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let mut out: String = trimmed.chars().take(max_chars).collect();
+    out.push('…');
+    out
+}
+
 #[async_trait]
 pub trait NodeLogReader: Send {
     async fn connect(&mut self) -> Result<()>;
@@ -100,7 +111,12 @@ impl NodeLogReader for JournalCtlLogReader {
                     match serde_json::from_str::<Value>(&line) {
                         Ok(v) => Some((Ok(v), lines)),
                         Err(e) => {
-                            warn!(error = %e, "skip non-json journal line");
+                            let preview = truncate_for_log(&line, 160);
+                            warn!(
+                                error = %e,
+                                line = %preview,
+                                "skip non-json journal line"
+                            );
                             Some((Ok(Value::Null), lines))
                         }
                     }

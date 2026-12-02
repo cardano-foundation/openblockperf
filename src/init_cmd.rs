@@ -399,12 +399,12 @@ fn run_interactive_wizard(settings: &mut AppSettings, opts: &InitOptions) -> Res
             );
         }
         let unit_prompt = match settings.node_kind.as_str() {
-            "amaru" => "Amaru node systemd unit (After=/PartOf= dependency)",
-            "haskell" => "Haskell node systemd unit (After=/PartOf= dependency)",
+            "amaru" => "Amaru node systemd unit (After=/BindsTo=/PartOf= dependency)",
+            "haskell" => "Haskell node systemd unit (After=/BindsTo=/PartOf= dependency)",
             other => {
                 // Fallback if kind is unexpected; keep wording node-agnostic.
                 let _ = other;
-                "Node systemd unit (After=/PartOf= dependency)"
+                "Node systemd unit (After=/BindsTo=/PartOf= dependency)"
             }
         };
         let chosen = prompt_line(unit_prompt, &default)?;
@@ -958,10 +958,12 @@ fn render_service_unit(
     settings: &AppSettings,
 ) -> Result<String> {
     let node = settings.node_systemd_unit.trim();
-    let after_partof = if node.is_empty() {
+    // After= for ordering; BindsTo= start/stop with the node; PartOf= also follow restarts.
+    // PartOf alone does not start openblockperf again after a plain `systemctl start <node>`.
+    let after_bind = if node.is_empty() {
         String::new()
     } else {
-        format!("After={node}\nPartOf={node}\n")
+        format!("After={node}\nBindsTo={node}\nPartOf={node}\n")
     };
     Ok(format!(
         "[Unit]\n\
@@ -969,7 +971,7 @@ fn render_service_unit(
          Documentation=https://github.com/cardano-foundation/openblockperf\n\
          After=network-online.target\n\
          Wants=network-online.target\n\
-         {after_partof}\
+         {after_bind}\
          \n\
          [Service]\n\
          Type=simple\n\
@@ -1155,6 +1157,7 @@ mod tests {
         };
         let body = render_service_unit(&layout, &InitOptions::default(), &settings).unwrap();
         assert!(body.contains("After=cardano-node.service"));
+        assert!(body.contains("BindsTo=cardano-node.service"));
         assert!(body.contains("PartOf=cardano-node.service"));
         assert!(body.contains("After=network-online.target"));
         assert!(body.contains(&format!(
@@ -1171,6 +1174,7 @@ mod tests {
         assert!(settings.node_systemd_unit.is_empty());
         let body = render_service_unit(&layout, &InitOptions::default(), &settings).unwrap();
         assert!(!body.contains("PartOf="));
+        assert!(!body.contains("BindsTo="));
     }
 
     #[test]

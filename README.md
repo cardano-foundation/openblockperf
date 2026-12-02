@@ -23,7 +23,7 @@ What happens:
 1. Bootstrap downloads a verified **musl** release binary into
    `/opt/cardano/openblockperf` (or uses `LOCAL_BINARY` / `--from-source`).
 2. `blockperf init` wizard configures the log source and
-   `openblockperf.service` (`After=` / `PartOf=` your node unit).
+   `openblockperf.service` (`After=` / `BindsTo=` / `PartOf=` your node unit).
 3. Register an API key when prompted by docs / next steps:
    `blockperf register-ip` or `blockperf register-calidus`.
 
