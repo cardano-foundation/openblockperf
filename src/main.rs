@@ -2,7 +2,7 @@
 
 use anyhow::{anyhow, bail, Result};
 use clap::{CommandFactory, Parser, Subcommand};
-use clap_complete::{generate, Shell};
+use clap_complete::Shell;
 use openblockperf::apiclient::ApiClient;
 use openblockperf::app::{Blockperf, CLIENT_VERSION};
 use openblockperf::calidus::sign_challenge_from_skey_file;
@@ -14,7 +14,6 @@ use openblockperf::init_cmd::{run_init, InitOptions};
 use openblockperf::install_paths::{BinaryProvenance, InstallLayout, DEFAULT_INSTALL_DIR};
 use openblockperf::release_check::print_cli_update_banner;
 use openblockperf::update_cmd::{run_update, UpdateOptions};
-use std::io;
 use std::path::PathBuf;
 use tracing::info;
 
@@ -150,10 +149,14 @@ enum Commands {
         #[arg(long)]
         yes: bool,
     },
-    /// Generate shell tab-completion script (bash/zsh/fish)
+    /// Install shell tab-completion (default) or print the script with --stdout
     Completions {
-        #[arg(value_enum)]
+        /// Shell to generate for (default: bash)
+        #[arg(value_enum, default_value_t = Shell::Bash)]
         shell: Shell,
+        /// Print the completion script to stdout instead of installing it
+        #[arg(long)]
+        stdout: bool,
     },
 }
 
@@ -186,10 +189,12 @@ async fn main() -> Result<()> {
             println!("openblockperf {CLIENT_VERSION}");
             return Ok(());
         }
-        Commands::Completions { shell } => {
-            let mut cmd = Cli::command();
-            generate(*shell, &mut cmd, "blockperf", &mut io::stdout());
-            return Ok(());
+        Commands::Completions { shell, stdout } => {
+            return openblockperf::completions_cmd::run_completions(
+                Cli::command(),
+                *shell,
+                *stdout,
+            );
         }
         Commands::Update {
             install_dir,

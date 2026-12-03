@@ -658,49 +658,22 @@ fn maybe_install_shell_completion(bin: &Path, assume_yes: bool) -> Result<()> {
     )? {
         return Ok(());
     }
-    let out = Command::new(bin)
-        .args(["completions", "bash"])
-        .output()
-        .with_context(|| format!("run {} completions bash", bin.display()))?;
-    if !out.status.success() {
-        warn_init(&format!(
-            "completions generation failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        ));
-        return Ok(());
-    }
-    let body = String::from_utf8_lossy(&out.stdout);
-    let candidates = [
-        PathBuf::from("/etc/bash_completion.d/blockperf"),
-        dirs_completion_user_path(),
-    ];
-    for path in &candidates {
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+    match crate::completions_cmd::install_bash_from_bin(bin) {
+        Ok(path) => {
+            println!(
+                "Wrote bash completion to {}. Open a new shell or `source {}`.",
+                path.display(),
+                path.display()
+            );
         }
-        match write_text_atomic(path, &body) {
-            Ok(()) => {
-                println!(
-                    "Wrote bash completion to {}. Open a new shell or `source {}`.",
-                    path.display(),
-                    path.display()
-                );
-                return Ok(());
-            }
-            Err(e) => {
-                warn_init(&format!("could not write {}: {e}", path.display()));
-            }
+        Err(e) => {
+            warn_init(&format!("{e}"));
+            println!(
+                "Could not install completion file; run: sudo blockperf completions bash"
+            );
         }
     }
-    println!("Could not install completion file; run: blockperf completions bash");
     Ok(())
-}
-
-fn dirs_completion_user_path() -> PathBuf {
-    if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home).join(".local/share/bash-completion/completions/blockperf");
-    }
-    PathBuf::from("blockperf.bash")
 }
 
 fn warn_init(msg: &str) {

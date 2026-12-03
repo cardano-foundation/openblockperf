@@ -98,6 +98,18 @@ blockperf web-access-token --yes
 Output includes `WEB_ACCESS_TOKEN=…` and
 `MANAGE_URL=https://network.cardano.org/<network>/manage` (network from config).
 
+## completions
+
+Install shell tab-completion into a standard path (default shell: bash). Does **not**
+dump the script unless you ask:
+
+```shell
+sudo blockperf completions          # bash → /etc/bash_completion.d/blockperf
+blockperf completions zsh
+blockperf completions fish
+blockperf completions bash --stdout # print script only (for piping)
+```
+
 ## update
 
 ```shell

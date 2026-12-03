@@ -82,6 +82,7 @@ for day-2 checks, registration, and upgrades.
 | `blockperf register-ip` | Issue/renew an API key bound to this relay's public IP(s) |
 | `blockperf register-calidus …` | Issue/renew an API key via Calidus pool signing |
 | `blockperf web-access-token` | One-time SPO manage-UI token (needs `api_key`) |
+| `blockperf completions bash` | Install bash tab-completion (use `--stdout` to print only) |
 | `sudo blockperf update --check` | See if a newer stable release exists |
 | `sudo blockperf update --yes` | Apply the latest stable release |
 

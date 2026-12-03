@@ -7,6 +7,7 @@ pub mod apiclient;
 pub mod app;
 pub mod blocksample;
 pub mod calidus;
+pub mod completions_cmd;
 pub mod config;
 pub mod discovery;
 pub mod doctor;
