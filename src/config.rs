@@ -2,7 +2,7 @@
 //!
 //! Precedence: defaults < config file < environment < CLI flags.
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -733,6 +733,32 @@ pub fn normalize_api_key(settings: &mut AppSettings) {
     }
 }
 
+/// Set `api_key` in an existing JSON config file (other fields preserved).
+pub fn upsert_api_key(path: &std::path::Path, api_key: &str) -> Result<()> {
+    let key = api_key.trim();
+    if key.is_empty() {
+        bail!("api_key must be non-empty");
+    }
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| format!("read config {}", path.display()))?;
+    let mut value: serde_json::Value = serde_json::from_str(&raw)
+        .with_context(|| format!("parse config JSON {}", path.display()))?;
+    let obj = value
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("config root must be a JSON object"))?;
+    obj.insert("api_key".to_string(), serde_json::Value::String(key.to_string()));
+    let body = serde_json::to_string_pretty(&value)?;
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, &body).with_context(|| format!("write {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("rename onto {}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o640));
+    }
+    Ok(())
+}
+
 fn require_string(v: &serde_json::Value, field: &str) -> Result<String> {
     v.as_str()
         .map(|s| s.to_string())
@@ -852,6 +878,23 @@ mod tests {
         assert_eq!(kept.api_key.as_deref(), Some("from-file"));
         assert!(has_api_key(&kept));
         clear_test_env();
+    }
+
+    #[test]
+    fn upsert_api_key_preserves_other_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(
+            &path,
+            r#"{"network":"mainnet","node_name":"relay1","api_key":null}"#,
+        )
+        .unwrap();
+        upsert_api_key(&path, "pk_new").unwrap();
+        let loaded: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(loaded["api_key"], "pk_new");
+        assert_eq!(loaded["network"], "mainnet");
+        assert_eq!(loaded["node_name"], "relay1");
     }
 
     #[test]

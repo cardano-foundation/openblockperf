@@ -5,6 +5,7 @@ use crate::doctor::{run_doctor, DoctorOptions, EvidenceKind};
 use crate::install_paths::{
     redact_settings_json, BinaryProvenance, InstallLayout, InstallProvenance, DEFAULT_SERVICE_NAME,
 };
+use crate::register_cmd::register_calidus_with_settings;
 use anyhow::{bail, Context, Result};
 use std::fs;
 use std::io::{self, Write};
@@ -24,6 +25,9 @@ pub struct InitOptions {
     pub logfile_host_filter: Option<String>,
     pub tracer_log_file: Option<PathBuf>,
     pub api_key: Option<String>,
+    /// When set with `calidus_skey`, init registers via Calidus and stores `api_key`.
+    pub pool_id: Option<String>,
+    pub calidus_skey: Option<PathBuf>,
     pub service_user: String,
     pub service_group: String,
     pub apply_node_logging: bool,
@@ -46,6 +50,8 @@ impl Default for InitOptions {
             logfile_host_filter: None,
             tracer_log_file: None,
             api_key: None,
+            pool_id: None,
+            calidus_skey: None,
             service_user: "openblockperf".into(),
             service_group: "openblockperf".into(),
             apply_node_logging: false,
@@ -173,6 +179,9 @@ pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()
         settings.api_key = Some(key.to_string());
     }
 
+    // Optional Calidus registration before the first config write so the key is stored.
+    maybe_register_calidus(&mut settings, &opts).await?;
+
     let config_body = render_config_json(&settings)?;
     write_config_atomic(&layout.config_file, &config_body, &opts)?;
 
@@ -248,36 +257,104 @@ pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()
     maybe_install_shell_completion(&layout.bin_path, opts.yes)?;
 
     println!();
-    println!("### Registration options (next step) ###");
-    println!("A) IP registration");
-    println!("`blockperf register-ip`");
-    println!(
-        "is the easy path: no pool keys required. It binds an API key to this relay's \
-         public IP(s). Observed data for that key is available only for this IP-registered relay."
-    );
-    println!();
-    println!("B) Calidus registration");
-    println!("`blockperf register-calidus --pool-id … --calidus-skey …`");
-    println!(
-        "signs a challenge with your pool's Calidus key. That API key can group observations \
-         and insights across the pool and its relays."
-    );
-    println!();
-    println!(
-        "After you have an api_key, `blockperf web-access-token` requests a one-time token for \
-         SPO-scoped web insights at https://network.cardano.org/{}/manage \
-         (token is printed once and not stored in config).",
-        settings.network.as_str()
-    );
     if crate::config::has_api_key(&settings) {
-        println!("api_key already present; re-run register-ip / register-calidus only to renew.");
-    } else {
+        println!("### API key ###");
         println!(
-            "No api_key in config yet. Recommended next: A) `blockperf register-ip` \
-             (node_name / X-Hostname must be {:?}).",
+            "api_key is stored in {} (field \"api_key\").",
+            layout.config_file.display()
+        );
+        println!(
+            "Renew later with `blockperf register-calidus` or `blockperf register-ip` \
+             (writes the same config field)."
+        );
+        println!(
+            "Then `blockperf web-access-token` for SPO-scoped web insights at \
+             https://network.cardano.org/{}/manage (token printed once; not stored).",
+            settings.network.as_str()
+        );
+    } else {
+        println!("### Registration options (next step) ###");
+        println!("A) IP registration");
+        println!("`blockperf register-ip`");
+        println!(
+            "Easy path: no pool keys. Binds an API key to this relay's public IP(s)."
+        );
+        println!();
+        println!("B) Calidus registration");
+        println!("`blockperf register-calidus --pool-id <bech32> --calidus-skey <path>`");
+        println!(
+            "Or re-run init with --pool-id and --calidus-skey to register and store api_key."
+        );
+        println!();
+        println!(
+            "Both commands write \"api_key\" into {}.",
+            layout.config_file.display()
+        );
+        println!(
+            "Recommended next: A) `blockperf register-ip` (node_name / X-Hostname must be {:?}).",
             settings.node_name
         );
     }
+    Ok(())
+}
+
+async fn maybe_register_calidus(settings: &mut AppSettings, opts: &InitOptions) -> Result<()> {
+    let flag_pair = match (
+        opts.pool_id
+            .as_ref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty()),
+        opts.calidus_skey.as_ref(),
+    ) {
+        (Some(pool), Some(skey)) => Some((pool.to_string(), skey.clone())),
+        (None, None) => None,
+        (Some(_), None) => bail!("--pool-id requires --calidus-skey"),
+        (None, Some(_)) => bail!("--calidus-skey requires --pool-id"),
+    };
+
+    let (pool_id, skey_path) = if let Some(pair) = flag_pair {
+        pair
+    } else if opts.yes {
+        return Ok(());
+    } else if crate::config::has_api_key(settings) {
+        return Ok(());
+    } else {
+        println!();
+        println!("### Registration (optional) ###");
+        let do_calidus = confirm_yn(
+            "Calidus registration",
+            "Sign an API challenge with your pool Calidus key and store api_key in config.json. \
+             Skip to finish init and register later (register-ip or register-calidus).",
+            "one short HTTPS round-trip; needs calidus.skey on this host",
+            false,
+            "Register with Calidus now?",
+        )?;
+        if !do_calidus {
+            return Ok(());
+        }
+        let pool = prompt_line("pool_id (bech32)", "")?;
+        if pool.trim().is_empty() {
+            bail!("pool_id is required for Calidus registration");
+        }
+        let skey = prompt_line("path to calidus.skey", "")?;
+        if skey.trim().is_empty() {
+            bail!("calidus.skey path is required for Calidus registration");
+        }
+        let path = PathBuf::from(skey.trim());
+        if !path.is_file() {
+            bail!("calidus.skey not found: {}", path.display());
+        }
+        (pool.trim().to_string(), path)
+    };
+
+    println!();
+    println!("Registering via Calidus...");
+    let outcome = register_calidus_with_settings(settings, &pool_id, &skey_path).await?;
+    println!(
+        "Calidus OK (kind={}, pubkey={})",
+        outcome.key_kind, outcome.pubkey_hex
+    );
+    settings.api_key = Some(outcome.api_key);
     Ok(())
 }
 

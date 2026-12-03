@@ -13,7 +13,10 @@ installer is only the first-touch bootstrap: obtain and verify a binary
 5. Node TraceOptions / `AMARU_LOG_JSON` + `AMARU_TRACE` change only with explicit
    `--apply-node-logging` approval (suggestions are always printed; node units
    are not rewritten by default).
-6. Registration (`register-ip` / `register-calidus`) is never part of bootstrap.
+6. Registration (`register-ip` / `register-calidus`) is never part of shell
+   bootstrap. `blockperf init` may register via Calidus when `--pool-id` and
+   `--calidus-skey` are set (or via the interactive prompt) and stores `api_key`
+   in `config.json`.
 
 ## Config axes
 
@@ -88,7 +91,10 @@ sudo blockperf init --yes \
 sudo blockperf init --dry-run --node-kind amaru
 ```
 
-Registration: run `blockperf register-ip` or `register-calidus` when needed.
+Registration: pass `--pool-id` / `--calidus-skey` to `init`, answer the
+interactive Calidus prompt, or run `blockperf register-ip` /
+`register-calidus` later. Successful registration writes `api_key` into the
+install `config.json`.
 
 ## web-access-token
 

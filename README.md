@@ -29,8 +29,10 @@ What happens:
    `/opt/cardano/openblockperf` (or uses `LOCAL_BINARY` / `--from-source`).
 2. `blockperf init` (and doctor) configure the log source and
    `openblockperf.service` (`After=` / `BindsTo=` / `PartOf=` your node unit).
-3. Register an API key when ready:
-   `blockperf register-ip` or `blockperf register-calidus`.
+   Optional Calidus registration during init (`--pool-id` /
+   `--calidus-skey`, or interactive prompt) stores `api_key` in config.
+3. Or register later:
+   `blockperf register-ip` or `blockperf register-calidus` (both write `api_key`).
 
 Full guide: [`docs/blockperf-install.md`](docs/blockperf-install.md).  
 Haskell TraceOptions: [`docs/blockperf-traceoptions.md`](docs/blockperf-traceoptions.md).  
@@ -80,7 +82,7 @@ for day-2 checks, registration, and upgrades.
 | `journalctl -fu openblockperf` | Follow collector logs |
 | `blockperf doctor` | Re-check log source, startup markers, block samples |
 | `blockperf register-ip` | Issue/renew an API key bound to this relay's public IP(s) |
-| `blockperf register-calidus …` | Issue/renew an API key via Calidus pool signing |
+| `blockperf register-calidus …` | Issue/renew an API key via Calidus; writes `api_key` into config |
 | `blockperf web-access-token` | One-time SPO manage-UI token (needs `api_key`) |
 | `blockperf completions bash` | Install bash tab-completion (use `--stdout` to print only) |
 | `sudo blockperf update --check` | See if a newer stable release exists |

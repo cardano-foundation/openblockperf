@@ -24,6 +24,7 @@ pub mod node_logging;
 pub mod node_version;
 pub mod peer;
 pub mod peer_tracker;
+pub mod register_cmd;
 pub mod release_check;
 pub mod sysstats;
 pub mod update_cmd;

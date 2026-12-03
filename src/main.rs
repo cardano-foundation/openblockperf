@@ -5,13 +5,15 @@ use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 use openblockperf::apiclient::ApiClient;
 use openblockperf::app::{Blockperf, CLIENT_VERSION};
-use openblockperf::calidus::load_calidus_skey_file;
 use openblockperf::config::{
     env_filter_for_settings, load_settings, validate_node_name, CliOverrides,
 };
 use openblockperf::doctor::{default_service_config_path, run_doctor, DoctorOptions};
 use openblockperf::init_cmd::{run_init, InitOptions};
 use openblockperf::install_paths::{BinaryProvenance, InstallLayout, DEFAULT_INSTALL_DIR};
+use openblockperf::register_cmd::{
+    register_calidus_with_settings, report_calidus_success,
+};
 use openblockperf::release_check::print_cli_update_banner;
 use openblockperf::update_cmd::{run_update, UpdateOptions};
 use std::path::PathBuf;
@@ -111,6 +113,12 @@ enum Commands {
         logfile_host_filter: Option<String>,
         #[arg(long, env = "OPENBLOCKPERF_NODE_SYSTEMD_UNIT")]
         node_systemd_unit: Option<String>,
+        /// Calidus pool id (bech32); with --calidus-skey, init registers and stores api_key
+        #[arg(long)]
+        pool_id: Option<String>,
+        /// Path to Calidus signing key; with --pool-id, init registers and stores api_key
+        #[arg(long)]
+        calidus_skey: Option<PathBuf>,
         /// Record provenance as local-build (installer LOCAL_BINARY path)
         #[arg(long)]
         local_build: bool,
@@ -265,12 +273,19 @@ async fn main() -> Result<()> {
         };
 
     let config_path = cli.config.clone().or_else(|| {
-        matches!(cli.command, Commands::Doctor { .. } | Commands::Run { .. })
-            .then(|| {
-                let p = default_service_config_path();
-                p.is_file().then_some(p)
-            })
-            .flatten()
+        matches!(
+            cli.command,
+            Commands::Doctor { .. }
+                | Commands::Run { .. }
+                | Commands::RegisterCalidus { .. }
+                | Commands::RegisterIp { .. }
+                | Commands::WebAccessToken { .. }
+        )
+        .then(|| {
+            let p = default_service_config_path();
+            p.is_file().then_some(p)
+        })
+        .flatten()
     });
 
     let overrides = overrides_from(
@@ -342,6 +357,8 @@ async fn main() -> Result<()> {
             node_kind,
             logfile_host_filter,
             node_systemd_unit,
+            pool_id,
+            calidus_skey,
             ..
         } => {
             let mut init_opts = InitOptions {
@@ -358,6 +375,8 @@ async fn main() -> Result<()> {
                 node_systemd_unit,
                 network: cli.network.clone(),
                 api_key: cli.api_key.clone(),
+                pool_id,
+                calidus_skey,
                 binary_source: if local_build {
                     BinaryProvenance::LocalBuild
                 } else {
@@ -384,29 +403,10 @@ async fn main() -> Result<()> {
             pool_id,
             calidus_skey,
         } => {
-            let mut api = ApiClient::new(settings, false).await?;
-            if let Some(url) = api.selected_base_url() {
-                println!("API URL: {url}");
-                println!("submit path: {url}registration/calidus/submit");
-            }
-            let challenge = api.request_calidus_challenge(&pool_id).await?;
-            let challenge_prefix: String = challenge.chars().take(16).collect();
-            println!(
-                "challenge: len={} prefix={challenge_prefix}...",
-                challenge.len()
-            );
-            println!("sign bytes: challenge.as_bytes() (utf-8), not hex-decoded, not pool+challenge");
-            let key = load_calidus_skey_file(&calidus_skey)?;
-            println!(
-                "skey: path={} kind={} pubkey={}",
-                calidus_skey.display(),
-                key.kind().as_str(),
-                key.public_key_hex()
-            );
-            let signature = key.sign_challenge(&challenge);
-            println!("signature_hex: {signature}");
-            let apikey = api.submit_calidus(&pool_id, &signature).await?;
-            println!("API_KEY={apikey}");
+            let outcome =
+                register_calidus_with_settings(&settings, &pool_id, &calidus_skey).await?;
+            report_calidus_success(&outcome, &calidus_skey, config_path.as_deref())?;
+            println!("API_KEY={}", outcome.api_key);
             Ok(())
         }
         Commands::RegisterIp {
@@ -468,10 +468,28 @@ async fn main() -> Result<()> {
                 .apikey
                 .filter(|k| !k.is_empty())
                 .ok_or_else(|| anyhow!("No registration response / apikey from API"))?;
-            println!("API_KEY={apikey}");
+            println!();
+            println!("Registration succeeded.");
+            println!();
+            println!("API key:");
+            println!("  {apikey}");
+            println!();
+            if let Some(path) = config_path.as_deref() {
+                openblockperf::config::upsert_api_key(path, &apikey)?;
+                println!("Stored as \"api_key\" in:");
+                println!("  {}", path.display());
+                println!();
+                println!("Restart the collector so it reloads the key:");
+                println!("  systemctl restart openblockperf.service");
+            } else {
+                println!("Config path unknown; key was NOT written automatically.");
+                println!("Add it to config.json as \"api_key\", or re-run with --config.");
+            }
             if let Some(ips) = response.ipaddress {
+                println!();
                 println!("IP: {ips}");
             }
+            println!("API_KEY={apikey}");
             Ok(())
         }
         Commands::WebAccessToken { yes } => {

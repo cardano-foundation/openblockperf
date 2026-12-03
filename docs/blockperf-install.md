@@ -30,9 +30,10 @@ Flow:
    service user.
 2. **`blockperf init`** — wizard for node unit, journal vs logfile, network;
    writes `config.json` and `openblockperf.service` with `After=` / `BindsTo=` / `PartOf=`
-   on the node unit.
-3. **Registration** — separate: `blockperf register-ip` or
-   `register-calidus`.
+   on the node unit. Optional Calidus registration via `--pool-id` /
+   `--calidus-skey` (or interactive prompt) stores `api_key` in that config.
+3. **Registration** — if skipped during init: `blockperf register-ip` or
+   `register-calidus` (both write `api_key` into `config.json`).
 
 Unattended:
 
@@ -94,7 +95,7 @@ Default: `/opt/cardano/openblockperf/config.json` (`chmod 640`).
 | `tracer_log_file` | `null` = journald; path = logfile mode |
 | `node_kind` | `haskell` or `amaru` |
 | `network` | `mainnet` / `preprod` / `preview` |
-| `api_key` | From `register-*` or `--api-key` |
+| `api_key` | From `init` Calidus registration, `register-*`, or `--api-key` |
 | `local_addr` / `local_port` | Payload/fallback local endpoint identity (not used to dial the node) |
 | `obfuscate_internal_ips` | Extra IPs rewritten before submit |
 | `check_updates` | `off` / `notify` / `auto` |
