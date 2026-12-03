@@ -5,7 +5,7 @@ use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 use openblockperf::apiclient::ApiClient;
 use openblockperf::app::{Blockperf, CLIENT_VERSION};
-use openblockperf::calidus::sign_challenge_from_skey_file;
+use openblockperf::calidus::load_calidus_skey_file;
 use openblockperf::config::{
     env_filter_for_settings, load_settings, validate_node_name, CliOverrides,
 };
@@ -387,9 +387,24 @@ async fn main() -> Result<()> {
             let mut api = ApiClient::new(settings, false).await?;
             if let Some(url) = api.selected_base_url() {
                 println!("API URL: {url}");
+                println!("submit path: {url}registration/calidus/submit");
             }
             let challenge = api.request_calidus_challenge(&pool_id).await?;
-            let signature = sign_challenge_from_skey_file(&calidus_skey, &challenge)?;
+            let challenge_prefix: String = challenge.chars().take(16).collect();
+            println!(
+                "challenge: len={} prefix={challenge_prefix}...",
+                challenge.len()
+            );
+            println!("sign bytes: challenge.as_bytes() (utf-8), not hex-decoded, not pool+challenge");
+            let key = load_calidus_skey_file(&calidus_skey)?;
+            println!(
+                "skey: path={} kind={} pubkey={}",
+                calidus_skey.display(),
+                key.kind().as_str(),
+                key.public_key_hex()
+            );
+            let signature = key.sign_challenge(&challenge);
+            println!("signature_hex: {signature}");
             let apikey = api.submit_calidus(&pool_id, &signature).await?;
             println!("API_KEY={apikey}");
             Ok(())
