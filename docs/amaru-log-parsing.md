@@ -225,7 +225,7 @@ file EOF tail).
 
 Required visibility:
 
-```bash
+```shell
 AMARU_LOG_JSON=true
 AMARU_TRACE=error,amaru=info,amaru::openblockperf=debug
 ```

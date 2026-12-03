@@ -15,7 +15,7 @@ Examples: `3.11.261202` (stable), `3.12.270315-beta` (beta; not selected as
 
 ## Local
 
-```bash
+```shell
 # Stamp today's UTC date into Cargo.toml + Cargo.lock, then test + release build
 ./contrib/build-release.sh
 
@@ -46,7 +46,7 @@ Official channel: https://github.com/cardano-foundation/openblockperf/releases
 
 Asset names (example):
 
-```
+```text
 blockperf-v3.11.261202-x86_64-unknown-linux-musl.tar.gz
 blockperf-v3.11.261202-aarch64-unknown-linux-musl.tar.gz
 SHA256SUMS

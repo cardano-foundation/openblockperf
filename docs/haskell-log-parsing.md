@@ -61,7 +61,7 @@ the optional content filter (`node_unit_name`).
 
 ### Pipeline
 
-```
+```text
 DownloadedHeader
     → (optional more headers from other peers)
 SendFetchRequest

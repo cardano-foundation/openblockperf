@@ -18,7 +18,7 @@ The shell script only bootstraps the binary; `blockperf init` is the setup
 wizard. Day-2 diagnostics and upgrades prefer the CLI; see
 [blockperf-cli-setup.md](blockperf-cli-setup.md).
 
-```bash
+```shell
 curl -fsSL https://raw.githubusercontent.com/cardano-foundation/openblockperf/main/blockperf-install.sh -o blockperf-install.sh
 chmod +x blockperf-install.sh
 sudo ./blockperf-install.sh
@@ -30,7 +30,7 @@ Pin a release: `RELEASE_VERSION=3.11.261202 sudo -E bash blockperf-install.sh --
 
 Local binary (dev host):
 
-```bash
+```shell
 ./contrib/build-release.sh
 sudo LOCAL_BINARY=./target/release/blockperf ./blockperf-install.sh --yes \
   --node-kind haskell --node-systemd-unit cardano-node.service
@@ -40,7 +40,7 @@ sudo LOCAL_BINARY=./target/release/blockperf ./blockperf-install.sh --yes \
 
 After install, confirm the log source with:
 
-```bash
+```shell
 sudo -u openblockperf blockperf doctor
 ```
 
@@ -62,7 +62,7 @@ sudo -u openblockperf blockperf doctor
 On failure the installer keeps `${INSTALL_DIR}/bin/blockperf.prev` and
 `${SERVICE_FILE}.prev`.
 
-```bash
+```shell
 sudo cp -a /opt/cardano/openblockperf/bin/blockperf.prev /opt/cardano/openblockperf/bin/blockperf
 sudo cp -a /etc/systemd/system/openblockperf.service.prev /etc/systemd/system/openblockperf.service
 sudo systemctl daemon-reload
@@ -90,7 +90,7 @@ successful Rust install. Rebuild from an old PyPI pin only as a last resort.
   collector submits once running unless you enable a supported sync gate later.
 - Required logging (see `amaru-log-parsing.md`):
 
-```bash
+```shell
 AMARU_LOG_JSON=true
 AMARU_TRACE=error,amaru=info,amaru::openblockperf=debug
 ```

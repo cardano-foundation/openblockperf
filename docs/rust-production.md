@@ -17,7 +17,7 @@ package lives under [`archive/python/`](../archive/python/) as a reference only.
 
 ## Build
 
-```bash
+```shell
 cargo test --locked
 cargo build --release --locked
 ```

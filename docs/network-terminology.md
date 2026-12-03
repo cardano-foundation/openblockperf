@@ -53,7 +53,7 @@ Canonical reading (terminology focus):
 
 ## Quick map for agents
 
-```
+```text
 Bearer establishment     Bearer usage (diffusion)
 ---------------------    ------------------------
 inbound  (they dialed)   downstream (they fetch from us)

@@ -10,7 +10,7 @@ Root for unit and `/usr/local/bin` wrapper.
 
 ## Build or download
 
-```bash
+```shell
 cargo build --release --locked
 # binary: ./target/release/blockperf
 ```
@@ -20,7 +20,7 @@ Or download a GitHub Release archive for your arch, verify `SHA256SUMS`, extract
 
 ## Layout
 
-```bash
+```shell
 INSTALL_DIR=/opt/cardano/openblockperf
 sudo mkdir -p "${INSTALL_DIR}/bin"
 sudo install -o root -g root -m 755 ./target/release/blockperf "${INSTALL_DIR}/bin/blockperf"
@@ -29,7 +29,7 @@ sudo install -o root -g root -m 755 ./target/release/blockperf "${INSTALL_DIR}/b
 Write `${INSTALL_DIR}/config.json` (see installer templates). Restrict the API
 key file:
 
-```bash
+```shell
 sudo chown SERVICE_USER:SERVICE_GROUP "${INSTALL_DIR}/config.json"
 sudo chmod 640 "${INSTALL_DIR}/config.json"
 ```
@@ -57,7 +57,7 @@ WantedBy=multi-user.target
 
 ## Wrapper
 
-```bash
+```shell
 sudo tee /usr/local/bin/blockperf >/dev/null <<'EOF'
 #!/usr/bin/env bash
 export OPENBLOCKPERF_CONFIG="${OPENBLOCKPERF_CONFIG:-/opt/cardano/openblockperf/config.json}"
@@ -68,7 +68,7 @@ sudo chmod 755 /usr/local/bin/blockperf
 
 ## Registration
 
-```bash
+```shell
 blockperf --config /opt/cardano/openblockperf/config.json register-ip
 blockperf --config /opt/cardano/openblockperf/config.json register-calidus --pool-id <bech32> --calidus-skey /path/to/calidus.skey
 ```

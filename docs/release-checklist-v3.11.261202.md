@@ -41,7 +41,7 @@ Smoke: extract x86_64 archive, run `./blockperf version` → `openblockperf 3.11
 
 From the merged `main` commit:
 
-```bash
+```shell
 git tag -a v3.11.261202 -m "OpenBlockPerf 3.11.261202 (first stable musl client)"
 git push origin v3.11.261202
 ```
@@ -54,7 +54,7 @@ git push origin v3.11.261202
 
 On a throwaway or relay host:
 
-```bash
+```shell
 curl -fsSL https://raw.githubusercontent.com/cardano-foundation/openblockperf/main/blockperf-install.sh -o blockperf-install.sh
 bash blockperf-install.sh
 # or unattended:
@@ -69,7 +69,7 @@ blockperf update --check
 If GitHub “latest” still points at an old Python release until this tag is
 newest non-prerelease, pin explicitly:
 
-```bash
+```shell
 RELEASE_VERSION=3.11.261202 bash blockperf-install.sh --yes …
 ```
 

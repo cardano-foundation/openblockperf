@@ -5,7 +5,7 @@ Production client binary: `blockperf`. See also
 
 ## Build / test
 
-```bash
+```shell
 cargo test --locked
 cargo build --release --locked
 ./target/release/blockperf version

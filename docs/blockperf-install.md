@@ -12,7 +12,7 @@ Official binaries: https://github.com/cardano-foundation/openblockperf/releases
 
 ## Quick start
 
-```bash
+```shell
 curl -fsSL https://raw.githubusercontent.com/cardano-foundation/openblockperf/main/blockperf-install.sh -o blockperf-install.sh
 # optional: less blockperf-install.sh
 bash blockperf-install.sh
@@ -36,7 +36,7 @@ Flow:
 
 Unattended:
 
-```bash
+```shell
 sudo bash blockperf-install.sh --yes \
   --node-kind haskell \
   --node-systemd-unit cardano-node.service \
@@ -66,15 +66,21 @@ Amaru: `--node-kind amaru` or [`blockperf-install-amaru.md`](blockperf-install-a
 
 ## After install
 
-```bash
-blockperf doctor
+Bootstrap already runs `blockperf init` / doctor and enables `openblockperf.service`,
+bound to your node unit (`After=` / `BindsTo=` / `PartOf=`). Useful day-2 commands:
+
+```shell
 systemctl status openblockperf
 journalctl -fu openblockperf
+blockperf doctor
+blockperf register-ip
+blockperf web-access-token
 sudo blockperf update --check
 ```
 
 Haskell TraceOptions: [`blockperf-traceoptions.md`](blockperf-traceoptions.md).  
-Amaru logging: [`amaru-log-parsing.md`](amaru-log-parsing.md).
+Amaru logging: [`amaru-log-parsing.md`](amaru-log-parsing.md).  
+CLI reference: [`blockperf-cli-setup.md`](blockperf-cli-setup.md).
 
 ## Config axes
 
@@ -96,7 +102,7 @@ Default: `/opt/cardano/openblockperf/config.json` (`chmod 640`).
 
 ## Updates (no shell)
 
-```bash
+```shell
 sudo blockperf update --check
 sudo blockperf update --yes
 sudo blockperf update --yes --version 3.11.261202

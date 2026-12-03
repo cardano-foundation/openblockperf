@@ -32,7 +32,7 @@ load into `logfile_host_filter`.
 
 ## doctor
 
-```bash
+```shell
 # After install (uses OPENBLOCKPERF_CONFIG / install config when present)
 blockperf doctor
 
@@ -59,7 +59,7 @@ Unattended / non-TTY paths keep findings only (no restart prompt).
 
 Interactive wizard (default when bootstrap finishes without `--yes`):
 
-```bash
+```shell
 sudo blockperf init
 ```
 
@@ -71,7 +71,7 @@ systemd.
 
 Unattended:
 
-```bash
+```shell
 sudo blockperf init --yes \
   --install-dir /opt/cardano/openblockperf \
   --node-kind haskell \
@@ -90,7 +90,7 @@ for pools/relays bound to this API key). The token is printed once and is **not*
 written to `config.json`. Issuing a new token invalidates any previous one for that
 API key.
 
-```bash
+```shell
 blockperf web-access-token
 blockperf web-access-token --yes
 ```
@@ -100,7 +100,7 @@ Output includes `WEB_ACCESS_TOKEN=…` and
 
 ## update
 
-```bash
+```shell
 blockperf update --check
 sudo blockperf update --yes
 sudo blockperf update --yes --version 3.11.261202
@@ -123,7 +123,7 @@ Do not enable until you have reviewed `blockperf update --check`.
 
 ## Bootstrap relationship
 
-```bash
+```shell
 sudo ./blockperf-install.sh          # binary + interactive init
 sudo ./blockperf-install.sh --yes …  # binary + init --yes
 sudo ./blockperf-install.sh --update # delegates to blockperf update

@@ -113,7 +113,7 @@ Enable with `local_metrics_enabled: true` (default bind `127.0.0.1:14041`).
 See [local-peer-metrics.md](local-peer-metrics.md) for cadence names and
 `/api/v1/status`.
 
-```bash
+```shell
 curl -s http://127.0.0.1:14041/health | jq .
 curl -s http://127.0.0.1:14041/api/v1/peers | jq .
 curl -s 'http://127.0.0.1:14041/api/v1/peers?all=1' | jq .

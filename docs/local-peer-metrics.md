@@ -38,7 +38,7 @@ Listener is operator-trusted read-only. Never echo `api_key` or other secrets.
 | `GET /api/v1/status` | Thin JSON mirroring upload counters, queues, sessions; `edge_reads` = `not_configured` |
 | `GET /api/v1/peers` | Local useful open sessions (`?all=1` for all open). `source=local`, no enrichment |
 
-```bash
+```shell
 curl -s http://127.0.0.1:14041/health | jq .
 curl -s http://127.0.0.1:14041/metrics
 curl -s http://127.0.0.1:14041/api/v1/status | jq .
