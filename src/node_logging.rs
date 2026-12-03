@@ -442,8 +442,8 @@ pub fn filter_has_openblockperf_debug(value: &str) -> bool {
 /// (`error`, `amaru=info`, and `amaru::blockperf=debug`). Extra targets are fine.
 pub fn filter_has_recommended_baseline(value: &str) -> bool {
     let parts: Vec<&str> = trace_csv_parts(value).collect();
-    parts.iter().any(|p| *p == "error")
-        && parts.iter().any(|p| *p == "amaru=info")
+    parts.contains(&"error")
+        && parts.contains(&"amaru=info")
         && parts
             .iter()
             .any(|p| *p == AMARU_BLOCKPERF_FILTER || *p == AMARU_OPENBLOCKPERF_FILTER_LEGACY)
