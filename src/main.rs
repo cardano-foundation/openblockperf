@@ -481,10 +481,7 @@ async fn main() -> Result<()> {
                 io::stderr().flush().ok();
                 let mut line = String::new();
                 io::stdin().read_line(&mut line)?;
-                let ok = matches!(
-                    line.trim().to_ascii_lowercase().as_str(),
-                    "y" | "yes"
-                );
+                let ok = matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes");
                 if !ok {
                     bail!("Aborted.");
                 }

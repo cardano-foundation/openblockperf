@@ -54,7 +54,8 @@ pub fn run_completions(cmd: Command, shell: Shell, to_stdout: bool) -> Result<()
     bail!(
         "try `sudo blockperf completions {:?}` for a system path, \
          or `blockperf completions {:?} --stdout` to print the script",
-        shell, shell
+        shell,
+        shell
     );
 }
 
@@ -99,7 +100,9 @@ fn install_candidates(shell: Shell) -> Result<Vec<PathBuf>> {
             }
         }
         Shell::Zsh => {
-            paths.push(PathBuf::from("/usr/local/share/zsh/site-functions/_blockperf"));
+            paths.push(PathBuf::from(
+                "/usr/local/share/zsh/site-functions/_blockperf",
+            ));
             paths.push(PathBuf::from("/usr/share/zsh/site-functions/_blockperf"));
             if let Some(h) = &home {
                 paths.push(h.join(".zsh/completions/_blockperf"));
@@ -156,8 +159,7 @@ fn home_for_user(user: &str) -> Option<PathBuf> {
 
 fn write_atomic(path: &Path, body: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("create {}", parent.display()))?;
+        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
     let tmp = path.with_extension("tmp");
     fs::write(&tmp, body).with_context(|| format!("write {}", tmp.display()))?;

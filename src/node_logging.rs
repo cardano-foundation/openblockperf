@@ -434,9 +434,8 @@ fn listen_from_haskell_data(data: Option<&Value>) -> Option<Vec<String>> {
 
 /// True when the AMARU_TRACE CSV includes `amaru::blockperf=debug` (or legacy openblockperf).
 pub fn filter_has_openblockperf_debug(value: &str) -> bool {
-    trace_csv_parts(value).any(|p| {
-        p == AMARU_BLOCKPERF_FILTER || p == AMARU_OPENBLOCKPERF_FILTER_LEGACY
-    })
+    trace_csv_parts(value)
+        .any(|p| p == AMARU_BLOCKPERF_FILTER || p == AMARU_OPENBLOCKPERF_FILTER_LEGACY)
 }
 
 /// True when AMARU_TRACE includes the recommended baseline segments
@@ -445,9 +444,9 @@ pub fn filter_has_recommended_baseline(value: &str) -> bool {
     let parts: Vec<&str> = trace_csv_parts(value).collect();
     parts.iter().any(|p| *p == "error")
         && parts.iter().any(|p| *p == "amaru=info")
-        && parts.iter().any(|p| {
-            *p == AMARU_BLOCKPERF_FILTER || *p == AMARU_OPENBLOCKPERF_FILTER_LEGACY
-        })
+        && parts
+            .iter()
+            .any(|p| *p == AMARU_BLOCKPERF_FILTER || *p == AMARU_OPENBLOCKPERF_FILTER_LEGACY)
 }
 
 fn trace_csv_parts(value: &str) -> impl Iterator<Item = &str> {

@@ -15,7 +15,10 @@ use tracing::{debug, warn};
 const STARTUP_MARKER: &str = r#""ns":"Net.Server.Local.Started""#;
 
 fn truncate_for_log(s: &str, max_chars: usize) -> String {
-    let collapsed: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let collapsed: String = s
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
     let trimmed = collapsed.trim();
     if trimmed.chars().count() <= max_chars {
         return trimmed.to_string();

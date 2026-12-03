@@ -25,8 +25,7 @@ const DEFAULT_WINDOW_SECS: u64 = 300;
 const HARD_MAX_LINES: usize = 5_000;
 /// Amaru journals are very chatty; a plain `-n 500` tail often contains no
 /// blocksample lines. Pull these with journalctl --grep as a second pass.
-const AMARU_BLOCKSAMPLE_GREP: &str =
-    r#"header\.announced|block\.requested|block\.received|block\.adopted|amaru::openblockperf|amaru::blockperf"#;
+const AMARU_BLOCKSAMPLE_GREP: &str = r#"header\.announced|block\.requested|block\.received|block\.adopted|amaru::openblockperf|amaru::blockperf"#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogFormat {
@@ -454,25 +453,28 @@ pub async fn collect_source_lines(
             // Supplemental pass: Amaru DEBUG noise buries blocksample lines in a short
             // tail. Also useful when node_kind is still auto.
             if matches!(settings.node_kind.as_str(), "amaru" | "auto" | "") {
-                if let Ok(extra) = read_journal_grep(
-                    &unit,
-                    opts.window_secs,
-                    max_lines,
-                    AMARU_BLOCKSAMPLE_GREP,
-                ) {
+                if let Ok(extra) =
+                    read_journal_grep(&unit, opts.window_secs, max_lines, AMARU_BLOCKSAMPLE_GREP)
+                {
                     merge_json_lines(&mut lines, extra, HARD_MAX_LINES);
                 }
             }
             if let Some(secs) = opts.follow_secs {
-                match follow_journal_json(&unit, secs, max_lines.saturating_sub(lines.len()).max(50))
-                    .await
+                match follow_journal_json(
+                    &unit,
+                    secs,
+                    max_lines.saturating_sub(lines.len()).max(50),
+                )
+                .await
                 {
                     Ok(more) => lines.extend(more),
                     Err(e) => findings.push(Finding {
                         kind: EvidenceKind::InsufficientEvidence,
                         topic: "follow".into(),
                         detail: format!("journal follow failed: {e}"),
-                        next_action: Some("retry without --follow, or fix journal permissions".into()),
+                        next_action: Some(
+                            "retry without --follow, or fix journal permissions".into(),
+                        ),
                     }),
                 }
             }

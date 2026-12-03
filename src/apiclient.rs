@@ -512,7 +512,10 @@ mod tests {
             "HTTP 401 Unauthorized"
         );
         assert_eq!(
-            format_http_error(reqwest::StatusCode::BAD_REQUEST, r#"{"error":"bad hostname"}"#),
+            format_http_error(
+                reqwest::StatusCode::BAD_REQUEST,
+                r#"{"error":"bad hostname"}"#
+            ),
             "HTTP 400 Bad Request: {\"error\":\"bad hostname\"}"
         );
         assert_eq!(

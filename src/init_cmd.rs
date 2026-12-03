@@ -125,7 +125,11 @@ pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()
 
     println!();
     println!("### Node logging (Amaru / Haskell) ###");
-    print_node_logging_status(&settings, logging_readiness.as_ref(), opts.apply_node_logging);
+    print_node_logging_status(
+        &settings,
+        logging_readiness.as_ref(),
+        opts.apply_node_logging,
+    );
 
     if opts.dry_run {
         println!("dry-run: no files written");
@@ -668,9 +672,7 @@ fn maybe_install_shell_completion(bin: &Path, assume_yes: bool) -> Result<()> {
         }
         Err(e) => {
             warn_init(&format!("{e}"));
-            println!(
-                "Could not install completion file; run: sudo blockperf completions bash"
-            );
+            println!("Could not install completion file; run: sudo blockperf completions bash");
         }
     }
     Ok(())
