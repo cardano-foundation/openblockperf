@@ -387,18 +387,31 @@ fn stage_binary(candidate: &Candidate, stage: &Path) -> Result<PathBuf> {
     if !status.success() {
         bail!("tar extract failed for {}", archive.display());
     }
-    let dest = stage.join("blockperf");
-    if !dest.is_file() {
-        // Some archives nest the binary.
-        for entry in fs::read_dir(stage)? {
-            let p = entry?.path();
-            if p.file_name().and_then(|s| s.to_str()) == Some("blockperf") {
-                return Ok(p);
+    // Release tarballs nest: blockperf-vX.Y.Z-<triple>/blockperf
+    find_named_file(stage, "blockperf").ok_or_else(|| {
+        anyhow!(
+            "archive did not contain blockperf binary (searched under {})",
+            stage.display()
+        )
+    })
+}
+
+/// Depth-first search for a regular file with the given basename (installer uses `find -name`).
+fn find_named_file(root: &Path, name: &str) -> Option<PathBuf> {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = fs::read_dir(&dir).ok()?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let file_name = path.file_name().and_then(|s| s.to_str());
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.is_file() && file_name == Some(name) {
+                return Some(path);
             }
         }
-        bail!("archive did not contain blockperf binary");
     }
-    Ok(dest)
+    None
 }
 
 async fn download(client: &reqwest::Client, url: &str, dest: &Path) -> Result<()> {
@@ -518,5 +531,61 @@ mod tests {
             layout.read_provenance().unwrap().unwrap().source,
             BinaryProvenance::LocalBuild
         );
+    }
+
+    #[test]
+    fn stage_binary_finds_nested_release_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let stage = dir.path().join("stage");
+        fs::create_dir_all(&stage).unwrap();
+
+        // Mimic CI layout: blockperf-v3.11.261203-x86_64-unknown-linux-musl/blockperf
+        let nested = stage.join("blockperf-v3.11.261203-x86_64-unknown-linux-musl");
+        fs::create_dir_all(&nested).unwrap();
+        let nested_bin = nested.join("blockperf");
+        fs::write(&nested_bin, b"nested-bin").unwrap();
+        fs::write(nested.join("LICENSE"), b"license").unwrap();
+
+        // Tar that nesting (as release archives do), then extract into a fresh stage.
+        let archive = dir.path().join("release.tar.gz");
+        let status = Command::new("tar")
+            .args([
+                "-czf",
+                archive.to_str().unwrap(),
+                "-C",
+                stage.to_str().unwrap(),
+                "blockperf-v3.11.261203-x86_64-unknown-linux-musl",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let extract = dir.path().join("extract");
+        fs::create_dir_all(&extract).unwrap();
+        let candidate = Candidate {
+            version: "3.11.261203".into(),
+            tag: Some("v3.11.261203".into()),
+            from_local: false,
+            release_notes: None,
+            archive_path: Some(archive),
+            binary_path: None,
+        };
+        let found = stage_binary(&candidate, &extract).unwrap();
+        assert_eq!(fs::read(&found).unwrap(), b"nested-bin");
+        assert_eq!(
+            found.file_name().and_then(|s| s.to_str()),
+            Some("blockperf")
+        );
+    }
+
+    #[test]
+    fn find_named_file_recursive() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("a").join("b");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("blockperf"), b"x").unwrap();
+        let found = find_named_file(dir.path(), "blockperf").unwrap();
+        assert!(found.ends_with("a/b/blockperf"));
+        assert!(find_named_file(dir.path(), "missing").is_none());
     }
 }
