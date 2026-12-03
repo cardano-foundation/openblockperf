@@ -64,8 +64,13 @@ enum Commands {
         window: u64,
         #[arg(long, default_value_t = 500)]
         max_lines: usize,
-        /// Bounded live follow in seconds
-        #[arg(long)]
+        /// Follow the log source live for SECS seconds (default 30 if flag is set without a value)
+        #[arg(
+            long,
+            num_args = 0..=1,
+            default_missing_value = "30",
+            value_name = "SECS"
+        )]
         follow: Option<u64>,
         #[arg(long, env = "OPENBLOCKPERF_NODE_UNIT_NAME")]
         node_unit_name: Option<String>,

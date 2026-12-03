@@ -23,6 +23,10 @@ pub use crate::node_logging::{EvidenceKind, Finding};
 const DEFAULT_MAX_LINES: usize = 500;
 const DEFAULT_WINDOW_SECS: u64 = 300;
 const HARD_MAX_LINES: usize = 5_000;
+/// Amaru journals are very chatty; a plain `-n 500` tail often contains no
+/// blocksample lines. Pull these with journalctl --grep as a second pass.
+const AMARU_BLOCKSAMPLE_GREP: &str =
+    r#"header\.announced|block\.requested|block\.received|block\.adopted|amaru::openblockperf|amaru::blockperf"#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogFormat {
@@ -359,7 +363,8 @@ async fn apply_skip_startup_check(settings: &AppSettings, report: &mut DoctorRep
                 "no live block_sample signals in the current window after skipping startup check"
                     .into(),
             next_action: Some(
-                "wait for traffic, widen --window, or use --follow while the node is propagating"
+                "wait for traffic, widen --window / --max-lines, or `blockperf doctor --follow` \
+                 (follows ~30s by default) while the node is propagating"
                     .into(),
             ),
         });
@@ -445,12 +450,39 @@ pub async fn collect_source_lines(
     let unit = settings.node_unit_name.clone();
     let label = format!("journal:{unit}");
     match read_journal_recent(&unit, opts.window_secs, max_lines) {
-        Ok(lines) => Ok((
-            label,
-            EvidenceKind::Ok,
-            format!("journalctl readable for unit {unit}"),
-            lines,
-        )),
+        Ok(mut lines) => {
+            // Supplemental pass: Amaru DEBUG noise buries blocksample lines in a short
+            // tail. Also useful when node_kind is still auto.
+            if matches!(settings.node_kind.as_str(), "amaru" | "auto" | "") {
+                if let Ok(extra) = read_journal_grep(
+                    &unit,
+                    opts.window_secs,
+                    max_lines,
+                    AMARU_BLOCKSAMPLE_GREP,
+                ) {
+                    merge_json_lines(&mut lines, extra, HARD_MAX_LINES);
+                }
+            }
+            if let Some(secs) = opts.follow_secs {
+                match follow_journal_json(&unit, secs, max_lines.saturating_sub(lines.len()).max(50))
+                    .await
+                {
+                    Ok(more) => lines.extend(more),
+                    Err(e) => findings.push(Finding {
+                        kind: EvidenceKind::InsufficientEvidence,
+                        topic: "follow".into(),
+                        detail: format!("journal follow failed: {e}"),
+                        next_action: Some("retry without --follow, or fix journal permissions".into()),
+                    }),
+                }
+            }
+            Ok((
+                label,
+                EvidenceKind::Ok,
+                format!("journalctl readable for unit {unit}"),
+                lines,
+            ))
+        }
         Err(e) => {
             let detail = e.to_string();
             findings.push(Finding {
@@ -547,7 +579,41 @@ fn read_journal_recent(unit: &str, window_secs: u64, max_lines: usize) -> Result
         let stderr = String::from_utf8_lossy(&output.stderr);
         bail!("journalctl failed for unit {unit}: {stderr}");
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    Ok(parse_journal_cat_stdout(&output.stdout))
+}
+
+fn read_journal_grep(
+    unit: &str,
+    window_secs: u64,
+    max_lines: usize,
+    pattern: &str,
+) -> Result<Vec<Value>> {
+    let since = format!("{} seconds ago", window_secs.max(1));
+    let output = Command::new("journalctl")
+        .args([
+            "--unit",
+            unit,
+            "-o",
+            "cat",
+            "--no-pager",
+            "--since",
+            &since,
+            "--grep",
+            pattern,
+            "-n",
+            &max_lines.to_string(),
+        ])
+        .output()
+        .context("spawn journalctl --grep")?;
+    if !output.status.success() {
+        // Older journalctl / empty match can fail; treat as no supplemental lines.
+        return Ok(vec![]);
+    }
+    Ok(parse_journal_cat_stdout(&output.stdout))
+}
+
+fn parse_journal_cat_stdout(stdout: &[u8]) -> Vec<Value> {
+    let stdout = String::from_utf8_lossy(stdout);
     let mut lines = Vec::new();
     for line in stdout.lines() {
         let trimmed = line.trim();
@@ -558,7 +624,70 @@ fn read_journal_recent(unit: &str, window_secs: u64, max_lines: usize) -> Result
             lines.push(v);
         }
     }
-    Ok(lines)
+    lines
+}
+
+fn merge_json_lines(into: &mut Vec<Value>, extra: Vec<Value>, cap: usize) {
+    if extra.is_empty() {
+        return;
+    }
+    into.extend(extra);
+    if into.len() > cap {
+        let skip = into.len() - cap;
+        into.drain(0..skip);
+    }
+}
+
+async fn follow_journal_json(unit: &str, secs: u64, budget: usize) -> Result<Vec<Value>> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::process::Command as TokioCommand;
+
+    if budget == 0 {
+        return Ok(vec![]);
+    }
+    let mut child = TokioCommand::new("journalctl")
+        .args([
+            "-f",
+            "--unit",
+            unit,
+            "-o",
+            "cat",
+            "--no-pager",
+            "--since",
+            "now",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .context("spawn journalctl -f")?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("journalctl stdout missing"))?;
+    let mut reader = BufReader::new(stdout).lines();
+    let mut out = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(secs.max(1));
+    while out.len() < budget && tokio::time::Instant::now() < deadline {
+        let read = tokio::time::timeout(Duration::from_millis(250), reader.next_line()).await;
+        match read {
+            Ok(Ok(Some(line))) => {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+                    out.push(v);
+                }
+            }
+            Ok(Ok(None)) => break,
+            Ok(Err(e)) => return Err(e.into()),
+            Err(_) => {}
+        }
+    }
+    let _ = child.start_kill();
+    let _ = child.wait().await;
+    Ok(out)
 }
 
 fn analyze_lines(settings: &AppSettings, lines: &[Value], report: &mut DoctorReport) {
@@ -651,20 +780,11 @@ fn analyze_lines(settings: &AppSettings, lines: &[Value], report: &mut DoctorRep
             detail: "recognized node logs but no block propagation or peer session signals in window"
                 .into(),
             next_action: Some(match report.detected_node.as_str() {
-                "amaru" => {
-                    if node_logging::ENFORCE_AMARU_TRACE {
-                        format!(
-                            "set {} and {}, restart Amaru",
-                            node_logging::AMARU_LOG_JSON_HINT,
-                            node_logging::AMARU_TRACE_HINT
-                        )
-                    } else {
-                        format!(
-                            "confirm {} (leave AMARU_TRACE at Amaru defaults for now), restart Amaru, widen window",
-                            node_logging::AMARU_LOG_JSON_HINT
-                        )
-                    }
-                }
+                "amaru" => format!(
+                    "set {} and {}, restart Amaru, widen --window / use --follow",
+                    node_logging::AMARU_LOG_JSON_HINT,
+                    node_logging::AMARU_TRACE_HINT
+                ),
                 _ => {
                     "confirm TraceOptions / cardano-tracer emit ChainSync/BlockFetch and HandshakeSuccess"
                         .into()
@@ -932,7 +1052,7 @@ mod tests {
         let path = dir.path().join("amaru_bad_trace.ndjson");
         std::fs::write(
             &path,
-            r#"{"timestamp":"2026-12-01T17:30:04.695990Z","level":"INFO","fields":{"message":"trace.filter","provided_by_user":true,"value":"error,amaru=info,amaru::blockperf=debug","var":"AMARU_TRACE"},"target":"amaru::setup"}
+            r#"{"timestamp":"2026-12-01T17:30:04.695990Z","level":"INFO","fields":{"message":"trace.filter","provided_by_user":true,"value":"error,amaru=info,amaru::consensus=debug","var":"AMARU_TRACE"},"target":"amaru::setup"}
 "#,
         )
         .unwrap();
@@ -943,19 +1063,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(report.log_format, LogFormat::AmaruJson);
-        let trace_cfg_err = report
+        assert!(report
             .findings
             .iter()
-            .any(|f| f.topic == "amaru_trace" && f.kind == EvidenceKind::ConfigError);
-        if node_logging::ENFORCE_AMARU_TRACE {
-            assert!(trace_cfg_err);
-            assert!(report
-                .logging_readiness
-                .as_ref()
-                .is_some_and(|r| r.has_config_error));
-        } else {
-            assert!(!trace_cfg_err);
-        }
+            .any(|f| f.topic == "amaru_trace" && f.kind == EvidenceKind::ConfigError));
+        assert!(report
+            .logging_readiness
+            .as_ref()
+            .is_some_and(|r| r.has_config_error));
     }
 
     #[tokio::test]
@@ -964,7 +1079,7 @@ mod tests {
         let path = dir.path().join("amaru_ok_trace.ndjson");
         std::fs::write(
             &path,
-            r#"{"timestamp":"2026-12-01T17:30:04.695990Z","level":"INFO","fields":{"message":"trace.filter","provided_by_user":true,"value":"error,amaru=info,amaru::openblockperf=debug","var":"AMARU_TRACE"},"target":"amaru::setup"}
+            r#"{"timestamp":"2026-12-01T17:30:04.695990Z","level":"INFO","fields":{"message":"trace.filter","provided_by_user":true,"value":"error,amaru=info,amaru::blockperf=debug","var":"AMARU_TRACE"},"target":"amaru::setup"}
 {"timestamp":"2026-12-01T17:35:21.131413Z","level":"INFO","fields":{"arch":"x86_64","git_commit":"abc","git_dirty":false,"message":"build.version","os":"linux","version":"10.11.0"},"target":"amaru::setup"}
 {"timestamp":"2026-12-01T17:35:23.643986Z","level":"INFO","fields":{"listen_addrs":["0.0.0.0:3000"],"message":"run","n2n_versions":[14,15],"network":"preview","version":"10.11.0"},"target":"amaru::node"}
 "#,

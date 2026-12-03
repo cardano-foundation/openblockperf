@@ -92,7 +92,7 @@ successful Rust install. Rebuild from an old PyPI pin only as a last resort.
 
 ```shell
 AMARU_LOG_JSON=true
-AMARU_TRACE=error,amaru=info,amaru::openblockperf=debug
+AMARU_TRACE=error,amaru=info,amaru::blockperf=debug
 ```
 
 Keep peer/session targets visible as in the Amaru briefing so handshake /
@@ -107,7 +107,7 @@ Keep peer/session targets visible as in the Amaru briefing so handshake /
    `logfile_host_filter` (file), readable by the service user after rotation.
 4. Confirm `api_key` and network in config (`chmod 640`, service user owned).
 5. Haskell: sync gate still closed? Check EKG replay progress.
-6. Amaru: is `AMARU_LOG_JSON=true` and `amaru::openblockperf=debug` in `AMARU_TRACE`?
+6. Amaru: is `AMARU_LOG_JSON=true` and `amaru::blockperf=debug` in `AMARU_TRACE`?
 7. Hit a mock/staging submit and compare payload shapes to fixtures under
    `testdata/`.
 

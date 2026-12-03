@@ -9,7 +9,7 @@ Evidence classes: **fixture** (in-repo `cargo test`), **disposable-host**
 |-------|--------|-------|-------|
 | Haskell + journal | unverified (path shared) | staging/relay | Run `blockperf doctor` with journal `node_unit_name`; record window. |
 | Haskell + file | pass | fixture | Matrix E2E + `doctor::doctor_haskell_aligned_file_complete_sample`. |
-| Amaru + journal | unverified (path shared) | staging/relay | Doctor with `AMARU_LOG_JSON=true` and `AMARU_TRACE` including `amaru::openblockperf=debug`. Blocksample path only; peer_signals wait on Amaru (`TODO(amaru-peers)`). |
+| Amaru + journal | unverified (path shared) | staging/relay | Doctor with `AMARU_LOG_JSON=true` and `AMARU_TRACE` including `amaru::blockperf=debug`. Blocksample path only; peer_signals wait on Amaru (`TODO(amaru-peers)`). |
 | Amaru + file | pass | fixture | Matrix E2E + `doctor::doctor_amaru_file_block_and_peer`. |
 | Doctor quiet readable | pass | fixture | Insufficient evidence, not config error. |
 | Doctor unreadable source | pass | fixture | Config error + next action. |

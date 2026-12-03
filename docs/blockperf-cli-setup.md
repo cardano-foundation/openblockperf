@@ -39,8 +39,15 @@ blockperf doctor
 # Before install / explicit probe
 blockperf --config ./probe.json doctor --window 600 --max-lines 800
 blockperf doctor --tracer-log-file /var/log/tracer.json --logfile-host-filter hh-hongkong
-blockperf doctor --follow 30
+
+# Follow the live log source for 30s (default) or N seconds
+blockperf doctor --follow
+blockperf doctor --follow 60
 ```
+
+For Amaru journals, doctor also does a `journalctl --grep` pass for blocksample
+markers (`header.announced` / `block.*` / `amaru::blockperf`), because a plain
+tail of a few hundred lines is often only consensus DEBUG noise.
 
 Reports: source access, log format, detected node, peer/block signal counts,
 whether a complete sample was observed, and node-logging readiness.

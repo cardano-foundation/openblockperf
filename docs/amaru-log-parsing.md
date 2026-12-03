@@ -1,13 +1,13 @@
 # Amaru log parsing
 
 Companion to [haskell-log-parsing.md](haskell-log-parsing.md).
-Field-complete openblockperf steps land on target `amaru::openblockperf`
-(older fixtures may still say `amaru::blockperf`; the client matches
-`fields.message`).
+Field-complete blocksample steps land on target `amaru::blockperf`
+(the client matches `fields.message`; older docs/fixtures may still say
+`amaru::openblockperf`).
 
-## Verdict (2026-12-02)
+## Verdict (2026-12-03)
 
-1. **Blocksamples: yes.** Four DEBUG steps on `amaru::openblockperf`
+1. **Blocksamples: yes.** Four DEBUG steps on `amaru::blockperf`
    (`header.announced` → `block.requested` → `block.received` →
    `block.adopted`) fill a complete `BlockSampleGroup`. Join
    `tip.adopt.adopt_kind` when present for fork vs roll-forward.
@@ -16,10 +16,10 @@ Field-complete openblockperf steps land on target `amaru::openblockperf`
    (`TODO(amaru-peers)` in `src/amaru.rs`). Product peerevents stay
    off until Amaru's network stack emits a stable peer lifecycle
    surface. No dual IG+PS Warm/Hot tracks.
-3. **Operator must enable JSON + openblockperf DEBUG**:
-   `AMARU_LOG_JSON=true` and `AMARU_TRACE` must include
-   `amaru::openblockperf=debug`. Doctor watches the startup
-   `trace.filter` line (`var=AMARU_TRACE`).
+3. **Operator must enable JSON + blockperf DEBUG**:
+   `AMARU_LOG_JSON=true` and
+   `AMARU_TRACE=error,amaru=info,amaru::blockperf=debug`.
+   Doctor watches the startup `trace.filter` line (`var=AMARU_TRACE`).
 4. **Node version:** prefer startup `build.version` / `run` lines (also
    merged into hourly host_/node_ stats). Fallback: Prometheus OTEL
    scrape (`ekg_url`, needs `AMARU_LOG_OTLP=true`), then MainPID
@@ -227,7 +227,7 @@ Required visibility:
 
 ```shell
 AMARU_LOG_JSON=true
-AMARU_TRACE=error,amaru=info,amaru::openblockperf=debug
+AMARU_TRACE=error,amaru=info,amaru::blockperf=debug
 ```
 
 Keep peer/session targets at least at INFO so handshake / `local_use` / die
@@ -235,7 +235,8 @@ lines remain. Fixtures: `testdata/amaru/` (sanitized peers).
 
 ## Blocksamples
 
-Require `amaru::openblockperf=debug` (JSON / journal). Map into the same
+Require `amaru::blockperf=debug` (JSON / journal; target `amaru::blockperf`).
+Map into the same
 `BlockSampleEvent` types as Haskell:
 
 | Amaru `fields.message` | → client event |

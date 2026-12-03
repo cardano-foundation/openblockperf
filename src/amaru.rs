@@ -1,7 +1,8 @@
 //! Amaru JSON log → ParsedEvent (blocksample) + AmaruPeerBridge peer sessions.
 //!
-//! Match key is `fields.message`. Openblockperf steps require
-//! `amaru::openblockperf=debug` in `AMARU_TRACE` (plus `AMARU_LOG_JSON=true`).
+//! Match key is `fields.message`. Blocksample steps require
+//! `amaru::blockperf=debug` in `AMARU_TRACE` (plus `AMARU_LOG_JSON=true`).
+//! Amaru currently emits these on target `amaru::blockperf`.
 //!
 //! TODO(amaru-peers): Peer session scrape (`AmaruPeerBridge` / `parse_amaru_peer_action`)
 //! is scaffolding only. Product peerevents for Amaru stay blocked until Amaru's
