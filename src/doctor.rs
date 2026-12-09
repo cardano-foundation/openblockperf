@@ -20,12 +20,17 @@ use std::time::Duration;
 
 pub use crate::node_logging::{EvidenceKind, Finding};
 
-const DEFAULT_MAX_LINES: usize = 500;
-const DEFAULT_WINDOW_SECS: u64 = 300;
+const DEFAULT_MAX_LINES: usize = 2_000;
+const DEFAULT_WINDOW_SECS: u64 = 900;
 const HARD_MAX_LINES: usize = 5_000;
-/// Amaru journals are very chatty; a plain `-n 500` tail often contains no
+/// Startup markers (`run` / `build.version` / `trace.filter`) are emitted once
+/// at boot and are quickly buried by Amaru DEBUG noise; search a wider span.
+const STARTUP_GREP_WINDOW_SECS: u64 = 6 * 3600;
+/// Amaru journals are very chatty; a plain `-n` tail often contains no
 /// blocksample lines. Pull these with journalctl --grep as a second pass.
 const AMARU_BLOCKSAMPLE_GREP: &str = r#"header\.announced|block\.requested|block\.received|block\.adopted|amaru::openblockperf|amaru::blockperf"#;
+/// Pull Amaru identity / trace-filter startup lines even when buried past `-n`.
+const AMARU_STARTUP_GREP: &str = r#""message":"(run|build\.version|trace\.filter)""#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogFormat {
@@ -453,6 +458,12 @@ pub async fn collect_source_lines(
             // Supplemental pass: Amaru DEBUG noise buries blocksample lines in a short
             // tail. Also useful when node_kind is still auto.
             if matches!(settings.node_kind.as_str(), "amaru" | "auto" | "") {
+                let startup_window = opts.window_secs.max(STARTUP_GREP_WINDOW_SECS);
+                if let Ok(extra) =
+                    read_journal_grep(&unit, startup_window, max_lines, AMARU_STARTUP_GREP)
+                {
+                    merge_json_lines(&mut lines, extra, HARD_MAX_LINES);
+                }
                 if let Ok(extra) =
                     read_journal_grep(&unit, opts.window_secs, max_lines, AMARU_BLOCKSAMPLE_GREP)
                 {

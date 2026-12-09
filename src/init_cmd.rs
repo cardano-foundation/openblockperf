@@ -413,9 +413,21 @@ fn apply_unattended_defaults(settings: &mut AppSettings) -> Result<()> {
             );
         }
     }
-    if settings.tracer_log_file.is_none() && settings.node_unit_name.is_empty() {
-        settings.node_unit_name = default_journal_unit(settings.node_kind.as_str()).into();
-        println!("unattended: node_unit_name={}", settings.node_unit_name);
+    if settings.tracer_log_file.is_none() {
+        // AppSettings defaults node_unit_name to cardano-tracer; for Amaru the
+        // journal source is the node unit itself (reuse node_systemd_unit).
+        let stock_haskell_journal = is_stock_haskell_journal_unit(&settings.node_unit_name);
+        if settings.node_kind == "amaru" && stock_haskell_journal {
+            settings.node_unit_name = if !settings.node_systemd_unit.is_empty() {
+                settings.node_systemd_unit.clone()
+            } else {
+                default_journal_unit("amaru").into()
+            };
+            println!("unattended: node_unit_name={}", settings.node_unit_name);
+        } else if settings.node_unit_name.is_empty() {
+            settings.node_unit_name = default_journal_unit(settings.node_kind.as_str()).into();
+            println!("unattended: node_unit_name={}", settings.node_unit_name);
+        }
     }
     if settings.node_systemd_unit.is_empty() {
         bail!(
@@ -553,11 +565,7 @@ fn run_interactive_wizard(settings: &mut AppSettings, opts: &InitOptions) -> Res
     } else {
         settings.tracer_log_file = None;
         if opts.node_unit_name.is_none() {
-            let default_journal = if !settings.node_unit_name.is_empty() {
-                settings.node_unit_name.clone()
-            } else {
-                default_journal_unit(settings.node_kind.as_str()).into()
-            };
+            let default_journal = journal_prompt_default(settings);
             let journal = prompt_line(
                 "Journald unit to read (config node_unit_name)",
                 &default_journal,
@@ -804,6 +812,32 @@ fn default_journal_unit(kind: &str) -> &'static str {
         "amaru" => "amaru.service",
         _ => "cardano-tracer.service",
     }
+}
+
+/// Prefer the node systemd unit just chosen for Amaru journals; keep tracer for Haskell.
+fn journal_prompt_default(settings: &AppSettings) -> String {
+    if settings.node_kind == "amaru" {
+        if !settings.node_systemd_unit.is_empty() {
+            return settings.node_systemd_unit.clone();
+        }
+        if !settings.node_unit_name.is_empty()
+            && !is_stock_haskell_journal_unit(&settings.node_unit_name)
+        {
+            return settings.node_unit_name.clone();
+        }
+        return default_journal_unit("amaru").into();
+    }
+    if !settings.node_unit_name.is_empty() {
+        return settings.node_unit_name.clone();
+    }
+    default_journal_unit(settings.node_kind.as_str()).into()
+}
+
+fn is_stock_haskell_journal_unit(name: &str) -> bool {
+    let n = name.trim();
+    n.is_empty()
+        || n.eq_ignore_ascii_case("cardano-tracer")
+        || n.eq_ignore_ascii_case("cardano-tracer.service")
 }
 
 fn normalize_unit_name(raw: &str) -> String {
@@ -1132,6 +1166,43 @@ fn confirm_yn(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn journal_prompt_defaults_to_amaru_systemd_unit() {
+        let settings = AppSettings {
+            node_kind: "amaru".into(),
+            node_systemd_unit: "amaru-r-mainnet.service".into(),
+            node_unit_name: "cardano-tracer".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            journal_prompt_default(&settings),
+            "amaru-r-mainnet.service"
+        );
+    }
+
+    #[test]
+    fn journal_prompt_keeps_haskell_tracer_default() {
+        let settings = AppSettings {
+            node_kind: "haskell".into(),
+            node_systemd_unit: "cardano-node.service".into(),
+            node_unit_name: "cardano-tracer".into(),
+            ..Default::default()
+        };
+        assert_eq!(journal_prompt_default(&settings), "cardano-tracer");
+    }
+
+    #[test]
+    fn unattended_amaru_replaces_stock_tracer_journal() {
+        let mut settings = AppSettings {
+            node_kind: "amaru".into(),
+            node_systemd_unit: "amaru-r-mainnet.service".into(),
+            node_unit_name: "cardano-tracer".into(),
+            ..Default::default()
+        };
+        apply_unattended_defaults(&mut settings).unwrap();
+        assert_eq!(settings.node_unit_name, "amaru-r-mainnet.service");
+    }
 
     #[tokio::test]
     async fn init_dry_run_writes_nothing() {

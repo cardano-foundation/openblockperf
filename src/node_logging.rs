@@ -569,6 +569,37 @@ mod tests {
     }
 
     #[test]
+    fn assess_amaru_run_alone_clears_startup_insufficient() {
+        // Production Amaru often shows `run` without a nearby `build.version`
+        // once DEBUG noise fills a short journal tail.
+        let lines = vec![json!({
+            "timestamp":"2026-12-09T15:58:30.737840Z",
+            "level":"INFO",
+            "fields":{
+                "listen_addrs":["0.0.0.0:3011"],
+                "message":"run",
+                "n2n_versions":[11,12,13,14,15],
+                "network":"mainnet",
+                "version":"10.11.20261204 (d1f9771)"
+            },
+            "target":"amaru::node"
+        })];
+        let r = assess_lines(&amaru_settings(), &lines);
+        assert!(
+            !r.findings
+                .iter()
+                .any(|f| f.topic == "amaru_startup"),
+            "run with version+listen_addrs must satisfy amaru_startup"
+        );
+        assert_eq!(
+            r.startup.version.as_deref(),
+            Some("10.11.20261204 (d1f9771)")
+        );
+        assert_eq!(r.startup.listen_addrs, vec!["0.0.0.0:3011".to_string()]);
+        assert_eq!(r.startup.network.as_deref(), Some("mainnet"));
+    }
+
+    #[test]
     fn assess_amaru_trace_wrong_target_is_config_error() {
         let lines = vec![json!({
             "timestamp":"2026-12-01T17:30:04.695990Z",

@@ -62,9 +62,9 @@ enum Commands {
     },
     /// Read-only local diagnostics (no registration / telemetry)
     Doctor {
-        #[arg(long, default_value_t = 300)]
+        #[arg(long, default_value_t = 900)]
         window: u64,
-        #[arg(long, default_value_t = 500)]
+        #[arg(long, default_value_t = 2000)]
         max_lines: usize,
         /// Follow the log source live for SECS seconds (default 30 if flag is set without a value)
         #[arg(

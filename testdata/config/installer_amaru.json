@@ -6,7 +6,7 @@
   "api_request_timeout_ms": 8000,
   "api_request_retries": 2,
   "network": "preview",
-  "log_level": "warn",
+  "log_level": "info",
   "node_name": "amaru-relay-test",
   "node_kind": "amaru",
   "node_config": "",

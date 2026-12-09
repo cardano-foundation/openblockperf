@@ -258,7 +258,7 @@ impl Default for AppSettings {
             local_metrics_host: "127.0.0.1".into(),
             local_metrics_port: 14041,
             client_edge_poll_interval_secs: CLIENT_EDGE_POLL_INTERVAL_DEFAULT_SECS,
-            log_level: "warn".into(),
+            log_level: "info".into(),
             features: FeatureFlags::default(),
             stats_interval_secs: crate::sysstats::DEFAULT_STATS_INTERVAL_SECS,
             stats_disk_path: "/".into(),
@@ -974,7 +974,7 @@ mod tests {
         assert_eq!(settings.node_unit_name, "amaru.service");
         assert!(settings.logfile_host_filter.is_empty());
         assert_eq!(settings.peer_count_stats_interval, 5);
-        assert_eq!(settings.log_level, "warn");
+        assert_eq!(settings.log_level, "info");
         assert!(settings.features.block_sample);
         assert!(!settings.features.peer_events);
         assert_eq!(settings.ekg_url, "http://127.0.0.1:8889/metrics");

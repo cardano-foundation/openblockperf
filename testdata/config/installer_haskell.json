@@ -6,7 +6,7 @@
   "api_request_timeout_ms": 8000,
   "api_request_retries": 2,
   "network": "preprod",
-  "log_level": "warn",
+  "log_level": "info",
   "node_name": "relay-test",
   "node_config": "/opt/cardano/cnode/files/config.json",
   "node_systemd_unit": "cardano-node.service",

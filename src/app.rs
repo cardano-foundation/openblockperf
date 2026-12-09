@@ -891,7 +891,7 @@ async fn stats_loop(
 async fn check_node_logging_at_startup(settings: &AppSettings) -> Option<StartupContext> {
     let mut findings: Vec<Finding> = Vec::new();
     let opts = DoctorOptions {
-        window_secs: 600,
+        window_secs: 900,
         max_lines: 2_000,
         follow_secs: None,
         force_file: None,
