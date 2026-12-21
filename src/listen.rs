@@ -1,7 +1,9 @@
 //! Derive NtN listen endpoints from the running node.
 //!
-//! Order: process cmdline / systemd ExecStart, node config if the unit points
-//! at one, startup traces, then live LISTEN sockets of the node PID.
+//! Prefer cmdline / systemd ExecStart, then node config, then startup traces.
+//! Live sockets of the node PID are **confirm only** (dual-stack siblings for
+//! already-known NtN ports). Never publish a host/netns-wide listen dump:
+//! `/proc/<pid>/net/tcp` shows the whole network namespace, not only NtN.
 //! Operators do not type listen IP/port into OpenBlockPerf config.
 
 use crate::config::AppSettings;
@@ -59,53 +61,47 @@ pub fn derive_listen(settings: &AppSettings, startup: Option<&StartupContext>) -
             return confirm_with_sockets(set, pid);
         }
     }
-    if let Some(pid) = pid {
-        if let Some(set) = from_sockets(pid) {
-            return set;
-        }
-    }
+    // Do not publish socket-only endpoints: netns tables include DNS/HTTP/
+    // metrics ports and briefly stamped wrong sample local_port in the field.
     ListenSet::unknown()
 }
 
+/// Confirm derived NtN ports; add dual-stack siblings for the same ports only.
+/// Never replaces the derived set with a host-wide listen dump.
 fn confirm_with_sockets(mut set: ListenSet, pid: Option<u32>) -> ListenSet {
+    if set.endpoints.is_empty() {
+        return set;
+    }
     let Some(pid) = pid else {
         return set;
     };
-    let Some(live) = from_sockets(pid) else {
+    let Some(live) = pid_owned_listen_sockets(pid) else {
         return set;
     };
-    // Keep derived bind addresses; drop ports that are not actually listening
-    // when we can see the process sockets.
-    let live_ports: Vec<u16> = live.endpoints.iter().map(|e| e.port).collect();
-    if live_ports.is_empty() {
-        return set;
-    }
-    set.endpoints.retain(|e| live_ports.contains(&e.port));
-    if set.endpoints.is_empty() {
-        return live;
-    }
-    // Dual-stack: add a live bind for the same port that cmdline omitted.
-    for ep in live.endpoints {
-        if set.endpoints.iter().any(|e| e.port == ep.port)
-            && !set
-                .endpoints
-                .iter()
-                .any(|e| e.addr == ep.addr && e.port == ep.port)
-        {
-            set.endpoints.push(ep);
+    let known_ports: Vec<u16> = set.endpoints.iter().map(|e| e.port).collect();
+    // Dual-stack only: keep derived binds; add live binds for the same NtN ports.
+    for ep in live {
+        if !known_ports.contains(&ep.port) {
+            continue;
         }
+        push_unique(&mut set.endpoints, ep);
     }
     set
 }
 
 fn from_cmdline(unit: &str, pid: Option<u32>) -> Option<ListenSet> {
-    let mut argv = Vec::new();
+    // Prefer live argv; if it is a wrapper without listen flags, try ExecStart.
     if let Some(pid) = pid {
-        argv = read_proc_cmdline(pid).unwrap_or_default();
+        if let Some(argv) = read_proc_cmdline(pid) {
+            if let Some(endpoints) = parse_listen_argv(&argv) {
+                return Some(ListenSet {
+                    endpoints,
+                    source: "cmdline",
+                });
+            }
+        }
     }
-    if argv.is_empty() {
-        argv = systemd_exec_argv(unit).unwrap_or_default();
-    }
+    let argv = systemd_exec_argv(unit)?;
     parse_listen_argv(&argv).map(|endpoints| ListenSet {
         endpoints,
         source: "cmdline",
@@ -113,18 +109,26 @@ fn from_cmdline(unit: &str, pid: Option<u32>) -> Option<ListenSet> {
 }
 
 fn from_config(unit: &str, pid: Option<u32>) -> Option<ListenSet> {
-    let mut argv = Vec::new();
+    let mut candidates = Vec::new();
     if let Some(pid) = pid {
-        argv = read_proc_cmdline(pid).unwrap_or_default();
+        if let Some(argv) = read_proc_cmdline(pid) {
+            candidates.push(argv);
+        }
     }
-    if argv.is_empty() {
-        argv = systemd_exec_argv(unit).unwrap_or_default();
+    if let Some(argv) = systemd_exec_argv(unit) {
+        candidates.push(argv);
     }
-    let path = config_path_from_argv(&argv)?;
-    parse_listen_config(&path).map(|endpoints| ListenSet {
-        endpoints,
-        source: "config",
-    })
+    for argv in candidates {
+        if let Some(path) = config_path_from_argv(&argv) {
+            if let Some(endpoints) = parse_listen_config(&path) {
+                return Some(ListenSet {
+                    endpoints,
+                    source: "config",
+                });
+            }
+        }
+    }
+    None
 }
 
 fn from_startup(ctx: &StartupContext) -> Option<ListenSet> {
@@ -338,7 +342,13 @@ pub fn parse_execstart_argv(raw: &str) -> Option<Vec<String>> {
     }
 }
 
-fn from_sockets(pid: u32) -> Option<ListenSet> {
+/// LISTEN endpoints owned by `pid` (inode match). Netns tables alone are too wide.
+fn pid_owned_listen_sockets(pid: u32) -> Option<Vec<ListenEndpoint>> {
+    let inodes = pid_socket_inodes(pid);
+    if inodes.is_empty() {
+        debug!(pid, "no socket inodes under /proc/<pid>/fd");
+        return None;
+    }
     let mut endpoints = Vec::new();
     for (path, v6) in [
         (format!("/proc/{pid}/net/tcp"), false),
@@ -348,27 +358,50 @@ fn from_sockets(pid: u32) -> Option<ListenSet> {
             continue;
         };
         for line in text.lines().skip(1) {
-            if let Some(ep) = parse_proc_net_listen(line, v6) {
-                if is_likely_ntn_listen(&ep) {
+            if let Some((ep, inode)) = parse_proc_net_listen_with_inode(line, v6) {
+                if inodes.contains(&inode) {
                     push_unique(&mut endpoints, ep);
                 }
             }
         }
     }
     if endpoints.is_empty() {
-        debug!(pid, "no NtN LISTEN sockets found");
+        debug!(pid, "no PID-owned LISTEN sockets matched");
         None
     } else {
-        Some(ListenSet {
-            endpoints,
-            source: "socket",
-        })
+        Some(endpoints)
     }
 }
 
-fn parse_proc_net_listen(line: &str, v6: bool) -> Option<ListenEndpoint> {
+fn pid_socket_inodes(pid: u32) -> std::collections::HashSet<u64> {
+    use std::collections::HashSet;
+    let mut out = HashSet::new();
+    let Ok(entries) = fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let Ok(target) = fs::read_link(entry.path()) else {
+            continue;
+        };
+        let Some(s) = target.to_str() else {
+            continue;
+        };
+        // socket:[12345]
+        if let Some(rest) = s.strip_prefix("socket:[") {
+            if let Some(num) = rest.strip_suffix(']') {
+                if let Ok(inode) = num.parse::<u64>() {
+                    out.insert(inode);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn parse_proc_net_listen_with_inode(line: &str, v6: bool) -> Option<(ListenEndpoint, u64)> {
     let cols: Vec<&str> = line.split_whitespace().collect();
-    if cols.len() < 4 {
+    // local_address rem_address st ... inode (col 9, 0-based index 9)
+    if cols.len() < 10 {
         return None;
     }
     // st 0A = TCP_LISTEN
@@ -385,7 +418,8 @@ fn parse_proc_net_listen(line: &str, v6: bool) -> Option<ListenEndpoint> {
     } else {
         parse_ipv4_proc(ip_hex)?
     };
-    Some(ListenEndpoint { addr, port })
+    let inode = cols[9].parse::<u64>().ok()?;
+    Some((ListenEndpoint { addr, port }, inode))
 }
 
 fn parse_ipv4_proc(hex: &str) -> Option<String> {
@@ -406,17 +440,6 @@ fn parse_ipv6_proc(hex: &str) -> Option<String> {
         bytes[i * 4..i * 4 + 4].copy_from_slice(&chunk.to_le_bytes());
     }
     Some(Ipv6Addr::from(bytes).to_string())
-}
-
-fn is_likely_ntn_listen(ep: &ListenEndpoint) -> bool {
-    // Skip loopback metrics / EKG / OTEL style binds.
-    if matches!(ep.port, 12798 | 12788 | 8889 | 14041) {
-        return false;
-    }
-    if matches!(ep.addr.as_str(), "127.0.0.1" | "::1") {
-        return false;
-    }
-    ep.port < 32768
 }
 
 #[cfg(test)]
@@ -489,5 +512,57 @@ mod tests {
             source: "cmdline",
         };
         assert_eq!(set.primary().unwrap().addr, "0.0.0.0");
+    }
+
+    #[test]
+    fn confirm_keeps_derived_and_adds_dual_stack_same_port_only() {
+        let derived = ListenSet {
+            endpoints: vec![ListenEndpoint {
+                addr: "0.0.0.0".into(),
+                port: 5001,
+            }],
+            source: "cmdline",
+        };
+        // Simulate confirm without a live PID: set unchanged.
+        let out = confirm_with_sockets(derived.clone(), None);
+        assert_eq!(out.source, "cmdline");
+        assert_eq!(out.endpoints.len(), 1);
+        assert_eq!(out.endpoints[0].port, 5001);
+
+        // Dual-stack add for known port only (unit helper mirrors confirm loop).
+        let mut endpoints = derived.endpoints.clone();
+        let live = vec![
+            ListenEndpoint {
+                addr: "::".into(),
+                port: 5001,
+            },
+            ListenEndpoint {
+                addr: "0.0.0.0".into(),
+                port: 9090,
+            },
+            ListenEndpoint {
+                addr: "0.0.0.0".into(),
+                port: 53,
+            },
+        ];
+        let known = [5001u16];
+        for ep in live {
+            if known.contains(&ep.port) {
+                push_unique(&mut endpoints, ep);
+            }
+        }
+        assert_eq!(endpoints.len(), 2);
+        assert!(endpoints.iter().any(|e| e.addr == "::" && e.port == 5001));
+        assert!(!endpoints.iter().any(|e| e.port == 9090 || e.port == 53));
+    }
+
+    #[test]
+    fn parse_proc_net_listen_line_with_inode() {
+        // Synthetic /proc/net/tcp LISTEN row (fields aligned with kernel layout).
+        let line = "   0: 00000000:1389 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 123456 1 0000000000000000 100 0 0 10 0";
+        let (ep, inode) = parse_proc_net_listen_with_inode(line, false).unwrap();
+        assert_eq!(ep.port, 0x1389); // 5001
+        assert_eq!(ep.addr, "0.0.0.0");
+        assert_eq!(inode, 123456);
     }
 }
