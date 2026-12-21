@@ -11,9 +11,7 @@ use openblockperf::config::{
 use openblockperf::doctor::{default_service_config_path, run_doctor, DoctorOptions};
 use openblockperf::init_cmd::{run_init, InitOptions};
 use openblockperf::install_paths::{BinaryProvenance, InstallLayout, DEFAULT_INSTALL_DIR};
-use openblockperf::register_cmd::{
-    register_calidus_with_settings, report_calidus_success,
-};
+use openblockperf::register_cmd::{register_calidus_with_settings, report_calidus_success};
 use openblockperf::release_check::print_cli_update_banner;
 use openblockperf::update_cmd::{run_update, UpdateOptions};
 use std::path::PathBuf;

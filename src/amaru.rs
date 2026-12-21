@@ -4,10 +4,9 @@
 //! `amaru::blockperf=debug` in `AMARU_TRACE` (plus `AMARU_LOG_JSON=true`).
 //! Amaru currently emits these on target `amaru::blockperf`.
 //!
-//! TODO(amaru-peers): Peer session scrape (`AmaruPeerBridge` / `parse_amaru_peer_action`)
-//! is scaffolding only. Product peerevents for Amaru stay blocked until Amaru's
-//! network stack emits the agreed open / temperature / close / restart signals
-//! as a stable surface. Keep fixtures for when that surface lands.
+//! Peer sessions parse current 10.11 traces: handshake open, `local_use`
+//! temperature analogue, close, and restart. `local_use` is not Haskell
+//! cold/warm/hot; see `docs/amaru-log-parsing.md`.
 
 use crate::events::{
     ChainAdoptEvent, CompletedBlockFetchEvent, DownloadedHeaderEvent, Endpoints, EventError,
@@ -32,19 +31,34 @@ fn is_child_died_msg(ns: &str) -> bool {
 fn map_diffusion_mode(initiator_only: Option<&Value>) -> Option<String> {
     let v = initiator_only?;
     if let Some(b) = v.as_bool() {
-        return Some(if b {
-            "initiator-only".into()
+        return Some(crate::peer::normalize_diffusion_mode(if b {
+            "true"
         } else {
-            "initiator-and-responder".into()
-        });
+            "false"
+        }));
     }
-    let s = v.as_str()?.trim().to_ascii_lowercase();
-    if matches!(s.as_str(), "true" | "1" | "yes") {
-        Some("initiator-only".into())
-    } else if matches!(s.as_str(), "false" | "0" | "no") {
-        Some("initiator-and-responder".into())
-    } else {
+    let s = v.as_str()?.trim();
+    if s.is_empty() {
         None
+    } else {
+        Some(crate::peer::normalize_diffusion_mode(s))
+    }
+}
+
+fn map_peer_sharing(value: Option<&Value>) -> Option<String> {
+    let v = value?;
+    if let Some(b) = v.as_bool() {
+        return Some(crate::peer::normalize_peer_sharing(if b {
+            "true"
+        } else {
+            "false"
+        }));
+    }
+    let s = v.as_str()?.trim();
+    if s.is_empty() {
+        None
+    } else {
+        Some(crate::peer::normalize_peer_sharing(s))
     }
 }
 
@@ -147,10 +161,16 @@ impl AmaruPeerBridge {
         action: AmaruPeerAction,
     ) -> Vec<PeerReport> {
         match action.kind {
-            AmaruActionKind::NodeStart => tracker.on_network_start(action.at, &action.ns),
             AmaruActionKind::NodeStop => tracker.on_network_stop(action.at, &action.ns),
             AmaruActionKind::Listen => {
-                if let (Some(addr), Some(port)) = (action.listen_addr, action.listen_port) {
+                if let (Some(addr), Some(port)) = (action.listen_addr.clone(), action.listen_port) {
+                    self.listen_addr = Some(addr);
+                    self.listen_port = Some(port);
+                }
+                tracker.on_network_start(action.at, &action.ns)
+            }
+            AmaruActionKind::NodeStart => {
+                if let (Some(addr), Some(port)) = (action.listen_addr.clone(), action.listen_port) {
                     self.listen_addr = Some(addr);
                     self.listen_port = Some(port);
                 }
@@ -184,7 +204,7 @@ impl AmaruPeerBridge {
         let we_dialed = self.dialed.contains(&key) || action.we_dialed_hint;
         self.closed_keys.remove(&key);
 
-        let reports = tracker.open_handshake(
+        let mut reports = tracker.open_handshake(
             &local_addr,
             local_port,
             &remote_addr,
@@ -196,8 +216,15 @@ impl AmaruPeerBridge {
             action.at,
             &action.ns,
         );
-        if we_dialed {
-            tracker.set_we_dialed_if_open(&local_addr, local_port, &remote_addr, remote_port);
+        tracker.set_we_dialed_value_if_open(
+            &local_addr,
+            local_port,
+            &remote_addr,
+            remote_port,
+            we_dialed,
+        );
+        for report in &mut reports {
+            report.we_dialed = Some(we_dialed);
         }
         reports
     }
@@ -628,12 +655,19 @@ pub fn parse_amaru_peer_action(raw: &Value) -> Result<Option<AmaruPeerAction>, E
         "child_died",
         "peer_selection.peer.demoted",
         "peer.demoted",
+        "peer_selection.peer.connected",
+        "manager.peer.remote_use",
+        "remote_use",
         "manager.listen.started",
         "listen.started",
         "peer_selection.connect_initial",
         "connect_initial",
         "shutdown",
+        "lifecycle.shutdown",
         "run",
+        "manager.peer.disconnecting",
+        "disconnecting",
+        "mux.failed",
     ];
     if !PEER.contains(&msg) {
         return Ok(None);
@@ -652,6 +686,16 @@ pub fn parse_amaru_peer_action(raw: &Value) -> Result<Option<AmaruPeerAction>, E
         msg,
         "peer_selection.connect_initial" | "connect_initial" | "run"
     ) {
+        let mut listen_addr = None;
+        let mut listen_port = None;
+        if let Some(arr) = fields.get("listen_addrs").and_then(|v| v.as_array()) {
+            if let Some(first) = arr.iter().find_map(|v| v.as_str()) {
+                if let Ok((a, p)) = parse_peer_hostport(first) {
+                    listen_addr = Some(a);
+                    listen_port = Some(p);
+                }
+            }
+        }
         return Ok(Some(AmaruPeerAction {
             kind: AmaruActionKind::NodeStart,
             at,
@@ -662,8 +706,8 @@ pub fn parse_amaru_peer_action(raw: &Value) -> Result<Option<AmaruPeerAction>, E
             local_use: None,
             role: None,
             child: None,
-            listen_addr: None,
-            listen_port: None,
+            listen_addr,
+            listen_port,
             we_dialed_hint: false,
             demoted: false,
             n2n_version: None,
@@ -673,7 +717,7 @@ pub fn parse_amaru_peer_action(raw: &Value) -> Result<Option<AmaruPeerAction>, E
         }));
     }
 
-    if msg == "shutdown" {
+    if matches!(msg, "shutdown" | "lifecycle.shutdown") {
         return Ok(Some(AmaruPeerAction {
             kind: AmaruActionKind::NodeStop,
             at,
@@ -729,11 +773,28 @@ pub fn parse_amaru_peer_action(raw: &Value) -> Result<Option<AmaruPeerAction>, E
 
     if matches!(
         msg,
-        "manager.peer.connect" | "connect" | "manager.peer.connected" | "connected"
+        "manager.peer.connect"
+            | "connect"
+            | "manager.peer.connected"
+            | "connected"
+            | "peer_selection.peer.connected"
     ) {
         let (Some(remote_addr), Some(remote_port)) = (remote_addr, remote_port) else {
             return Ok(None);
         };
+        // peer_selection.peer.connected also fires for accepted inbound legs.
+        let inbound = fields
+            .get("direction")
+            .and_then(|v| v.as_str())
+            .is_some_and(|d| {
+                matches!(
+                    d.trim().to_ascii_lowercase().as_str(),
+                    "inbound" | "incoming" | "responder"
+                )
+            });
+        if inbound {
+            return Ok(None);
+        }
         return Ok(Some(AmaruPeerAction {
             kind: AmaruActionKind::DialHint,
             at,
@@ -741,7 +802,7 @@ pub fn parse_amaru_peer_action(raw: &Value) -> Result<Option<AmaruPeerAction>, E
             remote_addr: Some(remote_addr),
             remote_port: Some(remote_port),
             conn_id,
-            local_use: None,
+            local_use: normalize_local_use(fields.get("local_use").and_then(|v| v.as_str())),
             role: None,
             child: None,
             listen_addr: None,
@@ -771,11 +832,7 @@ pub fn parse_amaru_peer_action(raw: &Value) -> Result<Option<AmaruPeerAction>, E
             .is_some_and(|r| r.eq_ignore_ascii_case("initiator"));
         let n2n_version = json_i64(fields, "n2n_version").map(|n| n as i32);
         let diffusion_mode = map_diffusion_mode(fields.get("initiator_only_diffusion_mode"));
-        let peer_sharing = fields
-            .get("peer_sharing")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
+        let peer_sharing = map_peer_sharing(fields.get("peer_sharing"));
         return Ok(Some(AmaruPeerAction {
             kind: AmaruActionKind::Open,
             at,
@@ -803,6 +860,8 @@ pub fn parse_amaru_peer_action(raw: &Value) -> Result<Option<AmaruPeerAction>, E
             | "local_use_applied"
             | "manager.peer.set_local_use"
             | "set_local_use"
+            | "manager.peer.remote_use"
+            | "remote_use"
     ) {
         let (Some(remote_addr), Some(remote_port)) = (remote_addr, remote_port) else {
             return Ok(None);
@@ -814,7 +873,12 @@ pub fn parse_amaru_peer_action(raw: &Value) -> Result<Option<AmaruPeerAction>, E
             remote_addr: Some(remote_addr),
             remote_port: Some(remote_port),
             conn_id,
-            local_use: normalize_local_use(fields.get("local_use").and_then(|v| v.as_str())),
+            local_use: normalize_local_use(
+                fields
+                    .get("local_use")
+                    .or_else(|| fields.get("remote_use"))
+                    .and_then(|v| v.as_str()),
+            ),
             role: None,
             child: None,
             listen_addr: None,
@@ -892,7 +956,14 @@ pub fn parse_amaru_peer_action(raw: &Value) -> Result<Option<AmaruPeerAction>, E
         }));
     }
 
-    if matches!(msg, "connection.child_died" | "child_died") {
+    if matches!(
+        msg,
+        "connection.child_died"
+            | "child_died"
+            | "manager.peer.disconnecting"
+            | "disconnecting"
+            | "mux.failed"
+    ) {
         let (Some(remote_addr), Some(remote_port)) = (remote_addr, remote_port) else {
             return Ok(None);
         };
@@ -1081,7 +1152,7 @@ mod tests {
             ),
         );
         assert_eq!(open.len(), 1);
-        assert_ne!(open[0].we_dialed, Some(true));
+        assert_eq!(open[0].we_dialed, Some(false));
 
         let none = bridge.apply_message(
             &mut tracker,
@@ -1120,6 +1191,27 @@ mod tests {
             ),
         );
         assert!(dup.is_empty());
+    }
+
+    #[test]
+    fn handshake_maps_bool_peer_sharing_and_diffusion_tokens() {
+        let raw = amaru_line(
+            "manager.peer.handshake_completed",
+            &[
+                ("peer", Value::String("203.0.113.70:3001".into())),
+                ("role", Value::String("initiator".into())),
+                ("n2n_version", Value::from(14)),
+                ("initiator_only_diffusion_mode", Value::Bool(false)),
+                ("peer_sharing", Value::Bool(true)),
+            ],
+        );
+        let action = parse_amaru_peer_action(&raw).unwrap().unwrap();
+        assert_eq!(
+            action.diffusion_mode.as_deref(),
+            Some("InitiatorAndResponderDiffusionMode")
+        );
+        assert_eq!(action.peer_sharing.as_deref(), Some("PeerSharingEnabled"));
+        assert!(action.we_dialed_hint);
     }
 
     #[test]

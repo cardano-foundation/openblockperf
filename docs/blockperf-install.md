@@ -96,7 +96,7 @@ Default: `/opt/cardano/openblockperf/config.json` (`chmod 640`).
 | `node_kind` | `haskell` or `amaru` |
 | `network` | `mainnet` / `preprod` / `preview` |
 | `api_key` | From `init` Calidus registration, `register-*`, or `--api-key` |
-| `local_addr` / `local_port` | Payload/fallback local endpoint identity (not used to dial the node) |
+| `local_addr` / `local_port` | Fallback only when the client cannot derive the node listen set |
 | `obfuscate_internal_ips` | Extra IPs rewritten before submit |
 | `check_updates` | `off` / `notify` / `auto` |
 | `features.block_sample` etc. | Collector toggles (underscore names) |

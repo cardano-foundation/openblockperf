@@ -180,6 +180,36 @@ pub fn connection_key(
     format!("{local_addr}|{local_port}|{remote_addr}|{remote_port}")
 }
 
+/// Canonical Haskell-style diffusion tokens used on most live sessions.
+pub fn normalize_diffusion_mode(raw: &str) -> String {
+    let s = raw.trim();
+    match s.to_ascii_lowercase().as_str() {
+        "initiator-only"
+        | "initiatoronly"
+        | "initiator_only"
+        | "initiatoronlydiffusionmode"
+        | "true"
+        | "1" => "InitiatorOnlyDiffusionMode".into(),
+        "initiator-and-responder"
+        | "initiatorandresponder"
+        | "initiator_and_responder"
+        | "initiatorandresponderdiffusionmode"
+        | "false"
+        | "0" => "InitiatorAndResponderDiffusionMode".into(),
+        _ => s.to_string(),
+    }
+}
+
+/// Canonical Haskell-style peer-sharing tokens.
+pub fn normalize_peer_sharing(raw: &str) -> String {
+    let s = raw.trim();
+    match s.to_ascii_lowercase().as_str() {
+        "enabled" | "peersharingenabled" | "true" | "1" | "yes" => "PeerSharingEnabled".into(),
+        "disabled" | "peersharingdisabled" | "false" | "0" | "no" => "PeerSharingDisabled".into(),
+        _ => s.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,5 +233,18 @@ mod tests {
         assert_eq!(id.local_port, 3001);
         assert_eq!(id.remote_addr, "::1");
         assert_eq!(id.remote_port, 443);
+    }
+
+    #[test]
+    fn handshake_tokens_normalize_to_haskell_style() {
+        assert_eq!(
+            normalize_diffusion_mode("initiator-only"),
+            "InitiatorOnlyDiffusionMode"
+        );
+        assert_eq!(normalize_peer_sharing("Enabled"), "PeerSharingEnabled");
+        assert_eq!(
+            normalize_diffusion_mode("InitiatorOnlyDiffusionMode"),
+            "InitiatorOnlyDiffusionMode"
+        );
     }
 }

@@ -72,6 +72,12 @@ pub fn validate_node_name(name: &str) -> Result<()> {
             n.len()
         );
     }
+    if n == "localhost" || n.ends_with(".local") || n.ends_with("-local") {
+        bail!(
+            "node_name {n:?} is not a stable relay hostname; \
+             use a unique lowercase label such as the machine hostname"
+        );
+    }
     let bytes = n.as_bytes();
     let start_ok = bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit();
     let end_ok = bytes[n.len() - 1].is_ascii_lowercase() || bytes[n.len() - 1].is_ascii_digit();
@@ -161,8 +167,8 @@ impl Default for FeatureFlags {
         Self {
             block_sample: true,
             peer_events: true,
-            node_stats: false,
-            host_stats: false,
+            node_stats: true,
+            host_stats: true,
             peer_traceroute: false,
         }
     }
@@ -739,14 +745,17 @@ pub fn upsert_api_key(path: &std::path::Path, api_key: &str) -> Result<()> {
     if key.is_empty() {
         bail!("api_key must be non-empty");
     }
-    let raw = std::fs::read_to_string(path)
-        .with_context(|| format!("read config {}", path.display()))?;
+    let raw =
+        std::fs::read_to_string(path).with_context(|| format!("read config {}", path.display()))?;
     let mut value: serde_json::Value = serde_json::from_str(&raw)
         .with_context(|| format!("parse config JSON {}", path.display()))?;
     let obj = value
         .as_object_mut()
         .ok_or_else(|| anyhow!("config root must be a JSON object"))?;
-    obj.insert("api_key".to_string(), serde_json::Value::String(key.to_string()));
+    obj.insert(
+        "api_key".to_string(),
+        serde_json::Value::String(key.to_string()),
+    );
     let body = serde_json::to_string_pretty(&value)?;
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, &body).with_context(|| format!("write {}", tmp.display()))?;
@@ -976,7 +985,9 @@ mod tests {
         assert_eq!(settings.peer_count_stats_interval, 5);
         assert_eq!(settings.log_level, "info");
         assert!(settings.features.block_sample);
-        assert!(!settings.features.peer_events);
+        assert!(settings.features.peer_events);
+        assert!(settings.features.node_stats);
+        assert!(settings.features.host_stats);
         assert_eq!(settings.ekg_url, "http://127.0.0.1:8889/metrics");
     }
 
@@ -1039,6 +1050,7 @@ mod tests {
         assert!(validate_node_name("cwebpro").is_ok());
         assert!(validate_node_name("cwebPro").is_err()); // uppercase rejected
         assert!(validate_node_name("relay_1").is_ok());
+        assert!(validate_node_name("localhost").is_err());
         assert!(validate_node_name("-bad").is_err());
         assert_eq!(sanitize_node_name_candidate("cwebPro"), "cwebpro");
     }

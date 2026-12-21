@@ -35,8 +35,8 @@
   "features": {
     "block_sample": true,
     "peer_events": true,
-    "node_stats": false,
-    "host_stats": false,
+    "node_stats": true,
+    "host_stats": true,
     "peer_traceroute": false
   }
 }

@@ -5,6 +5,7 @@
 //! `submit/nodestats` and `submit/hoststats`.
 
 use crate::config::AppSettings;
+use crate::listen::{derive_listen, ListenEndpoint};
 use crate::node_logging::StartupContext;
 use crate::node_version::resolve_node_version;
 use anyhow::{anyhow, Context, Result};
@@ -39,6 +40,9 @@ pub struct NodeStatsSnapshot {
     pub n2n_versions: Vec<i64>,
     pub startup_network: Option<String>,
     pub git_commit: Option<String>,
+    /// Node-derived NtN listen set for hourly submit.
+    pub listen_endpoints: Vec<ListenEndpoint>,
+    pub listen_source: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -241,6 +245,8 @@ pub async fn collect_node_stats(settings: &AppSettings) -> Result<NodeStatsSnaps
         n2n_versions: Vec::new(),
         startup_network: None,
         git_commit: None,
+        listen_endpoints: Vec::new(),
+        listen_source: "unknown".into(),
     })
 }
 
@@ -265,6 +271,33 @@ pub fn apply_startup_context_node(snap: &mut NodeStatsSnapshot, ctx: &StartupCon
     }
     if let Some(g) = &ctx.git_commit {
         snap.git_commit = Some(g.clone());
+    }
+}
+
+/// Fill listen endpoints from the running node (cmdline / config / traces / sockets).
+pub fn apply_listen_set(
+    snap: &mut NodeStatsSnapshot,
+    settings: &AppSettings,
+    startup: Option<&StartupContext>,
+) {
+    let set = derive_listen(settings, startup);
+    if !set.endpoints.is_empty() {
+        snap.listen_endpoints = set.endpoints.clone();
+        snap.listen_source = set.source.to_string();
+        if snap.listen_addrs.is_empty() {
+            snap.listen_addrs = set
+                .endpoints
+                .iter()
+                .map(|e| format!("{}:{}", e.addr, e.port))
+                .collect();
+        }
+    } else if !snap.listen_addrs.is_empty() {
+        snap.listen_source = "startup_log".into();
+        snap.listen_endpoints = snap
+            .listen_addrs
+            .iter()
+            .filter_map(|s| crate::listen::parse_hostport(s))
+            .collect();
     }
 }
 
@@ -330,6 +363,8 @@ pub fn log_node_stats(s: &NodeStatsSnapshot) {
         threads = ?s.threads,
         uptime_s = ?s.uptime_seconds,
         listen_addrs = ?s.listen_addrs,
+        listen_endpoints = ?s.listen_endpoints,
+        listen_source = %s.listen_source,
         n2n_versions = ?s.n2n_versions,
         startup_network = ?s.startup_network,
         git_commit = ?s.git_commit,
@@ -369,6 +404,7 @@ pub async fn collect_and_log(
                 if let Some(ctx) = startup {
                     apply_startup_context_node(&mut snap, ctx);
                 }
+                apply_listen_set(&mut snap, settings, startup);
                 log_node_stats(&snap);
                 node = Some(snap);
             }
@@ -412,6 +448,8 @@ pub struct NodeStatsSubmitBody {
     pub vsz_bytes: Option<u64>,
     pub threads: Option<u32>,
     pub uptime_seconds: Option<u64>,
+    pub listen_endpoints: Vec<ListenEndpoint>,
+    pub listen_source: String,
 }
 
 /// Edge `POST …/submit/hoststats` body (contract fields only).
@@ -446,6 +484,8 @@ impl From<&NodeStatsSnapshot> for NodeStatsSubmitBody {
             vsz_bytes: s.vsz_bytes,
             threads: s.threads,
             uptime_seconds: s.uptime_seconds,
+            listen_endpoints: s.listen_endpoints.clone(),
+            listen_source: s.listen_source.clone(),
         }
     }
 }
@@ -529,6 +569,8 @@ mod tests {
             n2n_versions: vec![],
             startup_network: None,
             git_commit: None,
+            listen_endpoints: Vec::new(),
+            listen_source: "unknown".into(),
         };
         let ctx = StartupContext {
             node_kind: "amaru".into(),
@@ -575,6 +617,11 @@ mod tests {
             n2n_versions: vec![14],
             startup_network: Some("mainnet".into()),
             git_commit: Some("deadbeef".into()),
+            listen_endpoints: vec![ListenEndpoint {
+                addr: "0.0.0.0".into(),
+                port: 3001,
+            }],
+            listen_source: "cmdline".into(),
         };
         let body = NodeStatsSubmitBody::from(&node);
         let v = serde_json::to_value(&body).unwrap();
@@ -583,6 +630,8 @@ mod tests {
         assert_eq!(v["rss_bytes"], 5_372_567_552_u64);
         assert!(v.get("listen_addrs").is_none());
         assert!(v.get("git_commit").is_none());
+        assert_eq!(v["listen_source"], "cmdline");
+        assert_eq!(v["listen_endpoints"][0]["port"], 3001);
 
         let host = HostStatsSnapshot {
             at,
@@ -606,5 +655,9 @@ mod tests {
         assert_eq!(v["disk_available_bytes"], 10);
         assert!(v.get("startup_host").is_none());
         assert_eq!(v["cpu_cores"], 8);
+
+        let fixture = crate::load_testdata_json("api/nodestats_listen.json").unwrap();
+        assert_eq!(fixture["listen_source"], "cmdline");
+        assert_eq!(fixture["listen_endpoints"][0]["port"], 3011);
     }
 }

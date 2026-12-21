@@ -8,6 +8,7 @@ use crate::doctor::{collect_source_lines, DoctorOptions, EvidenceKind, Finding};
 use crate::ekg::EkgClient;
 use crate::events::{parse_event, EventError, ParsedEvent};
 use crate::install_paths::DEFAULT_INSTALL_DIR;
+use crate::listen::{derive_listen, ListenSet};
 use crate::local_metrics::{self, SharedMetrics, UploadResult};
 use crate::logreader::{make_log_reader, NodeLogReader};
 use crate::node_logging::{assess_lines, StartupContext};
@@ -127,6 +128,30 @@ impl Blockperf {
         let startup_ctx = Arc::new(RwLock::new(
             check_node_logging_at_startup(settings.as_ref()).await,
         ));
+        let listen = {
+            let ctx = startup_ctx.read().await;
+            let set = derive_listen(settings.as_ref(), ctx.as_ref());
+            info!(
+                listen_endpoints = ?set.endpoints,
+                listen_source = set.source,
+                "derived node listen endpoints"
+            );
+            if set.primary().is_none() {
+                warn!(
+                    fallback_port = settings.local_port,
+                    "could not derive node listen port; samples fall back to config local_port"
+                );
+            }
+            Arc::new(RwLock::new(set))
+        };
+        let node_version = Arc::new(RwLock::new(
+            startup_ctx
+                .read()
+                .await
+                .as_ref()
+                .and_then(|c| c.version.clone())
+                .unwrap_or_else(|| "unknown".into()),
+        ));
 
         let mut set = tokio::task::JoinSet::new();
 
@@ -137,8 +162,18 @@ impl Blockperf {
             let synced_notify = synced_notify.clone();
             let metrics = metrics.clone();
             let cancel = cancel.clone();
+            let node_version = node_version.clone();
             set.spawn(async move {
-                send_clientinfo_task(api, settings, synced, synced_notify, metrics, cancel).await
+                send_clientinfo_task(
+                    api,
+                    settings,
+                    synced,
+                    synced_notify,
+                    metrics,
+                    node_version,
+                    cancel,
+                )
+                .await
             });
         }
 
@@ -159,8 +194,18 @@ impl Blockperf {
             let synced = synced.clone();
             let pending_reports = pending_reports.clone();
             let cancel = cancel.clone();
+            let listen = listen.clone();
             set.spawn(async move {
-                process_events(settings, tracker, groups, synced, pending_reports, cancel).await
+                process_events(
+                    settings,
+                    tracker,
+                    groups,
+                    synced,
+                    pending_reports,
+                    listen,
+                    cancel,
+                )
+                .await
             });
         }
 
@@ -171,8 +216,20 @@ impl Blockperf {
             let metrics = metrics.clone();
             let pending_reports = pending_reports.clone();
             let cancel = cancel.clone();
+            let listen = listen.clone();
+            let node_version = node_version.clone();
             set.spawn(async move {
-                send_block_samples(settings, groups, api, pending_reports, metrics, cancel).await
+                send_block_samples(
+                    settings,
+                    groups,
+                    api,
+                    pending_reports,
+                    metrics,
+                    listen,
+                    node_version,
+                    cancel,
+                )
+                .await
             });
         }
 
@@ -200,7 +257,10 @@ impl Blockperf {
             let api = api.clone();
             let metrics = metrics.clone();
             let cancel = cancel.clone();
-            set.spawn(async move { stats_loop(settings, startup_ctx, api, metrics, cancel).await });
+            let listen = listen.clone();
+            set.spawn(async move {
+                stats_loop(settings, startup_ctx, api, metrics, listen, cancel).await
+            });
         }
 
         if settings.check_updates != CheckUpdates::Off {
@@ -257,6 +317,7 @@ async fn send_clientinfo_task(
     synced: Arc<RwLock<bool>>,
     synced_notify: Arc<Notify>,
     metrics: Option<SharedMetrics>,
+    node_version_cache: Arc<RwLock<String>>,
     cancel: CancellationToken,
 ) -> Result<()> {
     if settings.sync_check_enabled {
@@ -297,6 +358,7 @@ async fn send_clientinfo_task(
             }
             v
         };
+        *node_version_cache.write().await = node_version.clone();
 
         let result = {
             let mut guard = api.lock().await;
@@ -365,10 +427,17 @@ async fn process_events(
     groups: Arc<Mutex<HashMap<String, BlockSampleGroup>>>,
     synced: Arc<RwLock<bool>>,
     pending_reports: Arc<Mutex<Vec<crate::peer_tracker::PeerReport>>>,
+    listen: Arc<RwLock<ListenSet>>,
     cancel: CancellationToken,
 ) -> Result<()> {
-    let mut amaru_bridge =
-        AmaruPeerBridge::new(settings.local_addr.clone(), settings.local_port as i32);
+    let (bridge_addr, bridge_port) = {
+        let set = listen.read().await;
+        match set.primary() {
+            Some(ep) => (ep.addr.clone(), ep.port as i32),
+            None => (settings.local_addr.clone(), settings.local_port as i32),
+        }
+    };
+    let mut amaru_bridge = AmaruPeerBridge::new(bridge_addr, bridge_port);
     // Reconnect when journal/file stream ends (e.g. journalctl exit), until cancel.
     loop {
         if cancel.is_cancelled() {
@@ -633,6 +702,8 @@ async fn send_block_samples(
     api: Arc<Mutex<ApiClient>>,
     pending_reports: Arc<Mutex<Vec<crate::peer_tracker::PeerReport>>>,
     metrics: Option<SharedMetrics>,
+    listen: Arc<RwLock<ListenSet>>,
+    node_version: Arc<RwLock<String>>,
     cancel: CancellationToken,
 ) -> Result<()> {
     let mut tick = interval(Duration::from_secs(
@@ -671,7 +742,23 @@ async fn send_block_samples(
             let blocksample_q = groups.lock().await.len();
             local_metrics::set_queues(&metrics, peerevent_q, blocksample_q).await;
         }
-        for (_, sample) in ready {
+        for (_, mut sample) in ready {
+            {
+                let set = listen.read().await;
+                if let Some(ep) = set.primary() {
+                    sample.local_addr = ep.addr.clone();
+                    sample.local_port = ep.port as i32;
+                }
+            }
+            sample.client_version = Some(CLIENT_VERSION.to_string());
+            let kind = settings.node_kind.trim();
+            if !kind.is_empty() && kind != "auto" {
+                sample.node_vendor = Some(kind.to_string());
+            }
+            let ver = node_version.read().await.clone();
+            if !ver.is_empty() && ver != "unknown" {
+                sample.node_version = Some(ver);
+            }
             let mut api = api.lock().await;
             match api.submit_blocksample(&sample).await {
                 Ok(()) => {
@@ -830,6 +917,7 @@ async fn stats_loop(
     startup_ctx: Arc<RwLock<Option<StartupContext>>>,
     api: Arc<Mutex<ApiClient>>,
     metrics: Option<SharedMetrics>,
+    listen: Arc<RwLock<ListenSet>>,
     cancel: CancellationToken,
 ) -> Result<()> {
     let secs = settings.stats_interval_secs.max(1);
@@ -840,6 +928,10 @@ async fn stats_loop(
             _ = tick.tick() => {}
         }
         let ctx = startup_ctx.read().await.clone();
+        let refreshed = derive_listen(settings.as_ref(), ctx.as_ref());
+        if !refreshed.endpoints.is_empty() {
+            *listen.write().await = refreshed;
+        }
         let (node, host) = sysstats::collect_and_log(&settings, ctx.as_ref()).await;
         if let Some(snap) = node {
             let body = sysstats::NodeStatsSubmitBody::from(&snap);

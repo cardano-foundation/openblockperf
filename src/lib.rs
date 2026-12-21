@@ -18,6 +18,7 @@ pub mod install_paths;
 #[cfg(test)]
 pub mod integration;
 pub mod ip_obfuscate;
+pub mod listen;
 pub mod local_metrics;
 pub mod logreader;
 pub mod node_logging;

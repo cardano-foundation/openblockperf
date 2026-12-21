@@ -586,9 +586,7 @@ mod tests {
         })];
         let r = assess_lines(&amaru_settings(), &lines);
         assert!(
-            !r.findings
-                .iter()
-                .any(|f| f.topic == "amaru_startup"),
+            !r.findings.iter().any(|f| f.topic == "amaru_startup"),
             "run with version+listen_addrs must satisfy amaru_startup"
         );
         assert_eq!(

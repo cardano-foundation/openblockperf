@@ -246,8 +246,14 @@ impl PeerTracker {
             reports.push(self.open_report(&mut session, opened_at));
         }
         if event.direction == PeerDirection::Outbound {
+            if session.we_dialed.is_none() {
+                session.we_dialed = Some(true);
+            }
             reports.extend(self.apply_outbound(&mut session, new_state, event, at));
         } else {
+            if session.we_dialed.is_none() {
+                session.we_dialed = Some(false);
+            }
             reports.extend(self.apply_inbound(&mut session, new_state, event, at));
         }
         if session.is_open() {
@@ -540,12 +546,13 @@ impl PeerTracker {
         remote_key.and_then(|k| self.open.remove(&k))
     }
 
-    pub(crate) fn set_we_dialed_if_open(
+    pub(crate) fn set_we_dialed_value_if_open(
         &mut self,
         local_addr: &str,
         local_port: i32,
         remote_addr: &str,
         remote_port: i32,
+        we_dialed: bool,
     ) {
         let Some(existing) = self.find_open_ref(local_addr, local_port, remote_addr, remote_port)
         else {
@@ -558,7 +565,9 @@ impl PeerTracker {
         else {
             return;
         };
-        session.we_dialed = Some(true);
+        if session.we_dialed != Some(true) {
+            session.we_dialed = Some(we_dialed);
+        }
         self.open.insert(session.conn_key(), session);
     }
 
@@ -630,6 +639,8 @@ impl PeerTracker {
             || event.ns.contains("PeerSelection.Selection.")
         {
             session.we_dialed = Some(true);
+        } else if event.ns.contains("InboundGovernor") && session.we_dialed.is_none() {
+            session.we_dialed = Some(false);
         }
         self.opened_count += 1;
         session

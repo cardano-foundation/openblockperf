@@ -192,6 +192,11 @@ impl ApiClient {
                         continue;
                     }
                     let text = resp.text().await.unwrap_or_default();
+                    if already_accepted_body(&text) {
+                        if let Ok(v) = serde_json::from_str(&text) {
+                            return Ok(v);
+                        }
+                    }
                     return Err(anyhow!("{}", format_http_error(status, &text)));
                 }
                 Err(e) => {
@@ -212,6 +217,15 @@ impl ApiClient {
         payload.header3_remote_addr = obfuscate_addr(&payload.header3_remote_addr, ips);
         payload.block_remote_addr = obfuscate_addr(&payload.block_remote_addr, ips);
         payload.local_addr = obfuscate_addr(&payload.local_addr, ips);
+        if payload.client_version.is_none() {
+            payload.client_version = Some(env!("CARGO_PKG_VERSION").to_string());
+        }
+        if payload.node_vendor.is_none() {
+            let kind = self.settings.node_kind.trim();
+            if !kind.is_empty() && kind != "auto" {
+                payload.node_vendor = Some(kind.to_string());
+            }
+        }
         let _: serde_json::Value = self.post_json("submit/blocksample", &payload).await?;
         Ok(())
     }
@@ -231,7 +245,15 @@ impl ApiClient {
         if !report.change_type.reportable() && report.event_role == EventRole::Temperature {
             return Ok(false);
         }
-        let body = PeerEventRequest::from_report(report, &self.settings.obfuscate_internal_ips);
+        let mut body = PeerEventRequest::from_report(report, &self.settings.obfuscate_internal_ips);
+        body.diffusion_mode = body
+            .diffusion_mode
+            .as_deref()
+            .map(crate::peer::normalize_diffusion_mode);
+        body.peer_sharing = body
+            .peer_sharing
+            .as_deref()
+            .map(crate::peer::normalize_peer_sharing);
         let _: serde_json::Value = self.post_json("submit/peerevent", &body).await?;
         Ok(true)
     }
@@ -465,6 +487,11 @@ impl ApiClient {
     }
 }
 
+fn already_accepted_body(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    lower.contains("already_accepted") || lower.contains("already accepted")
+}
+
 /// Format an HTTP error for logs without dumping HTML/nginx pages.
 fn format_http_error(status: reqwest::StatusCode, body: &str) -> String {
     let trimmed = body.trim();
@@ -576,6 +603,9 @@ mod tests {
             local_addr: "127.0.0.1".into(),
             local_port: 3001,
             magic: 1,
+            client_version: None,
+            node_vendor: None,
+            node_version: None,
         };
         let mut payload = sample.clone();
         payload.header_remote_addr = obfuscate_addr(&payload.header_remote_addr, &allow);

@@ -135,6 +135,9 @@ mod tests {
             local_addr: "127.0.0.1".into(),
             local_port: 3001,
             magic: 1,
+            client_version: None,
+            node_vendor: None,
+            node_version: None,
         };
         // submit_blocksample obfuscates internally
         api.submit_blocksample(&sample).await.unwrap();
@@ -180,6 +183,11 @@ mod tests {
             vsz_bytes: None,
             threads: Some(27),
             uptime_seconds: Some(314_756),
+            listen_endpoints: vec![crate::listen::ListenEndpoint {
+                addr: "0.0.0.0".into(),
+                port: 3001,
+            }],
+            listen_source: "cmdline".into(),
         };
         let host = HostStatsSubmitBody {
             at: at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),

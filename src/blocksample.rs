@@ -44,6 +44,12 @@ pub struct BlockSample {
     pub local_addr: String,
     pub local_port: i32,
     pub magic: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_vendor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_version: Option<String>,
 }
 
 #[derive(Debug)]
@@ -224,6 +230,9 @@ impl BlockSampleGroup {
             local_addr: self.settings.local_addr.clone(),
             local_port: self.settings.local_port as i32,
             magic: self.settings.network_config().magic,
+            client_version: None,
+            node_vendor: None,
+            node_version: None,
         })
     }
 

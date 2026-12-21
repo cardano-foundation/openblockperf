@@ -324,11 +324,11 @@ pub fn parse_event(raw: &Value) -> Result<ParsedEvent, EventError> {
                 diffusion_mode: opts
                     .get("diffusionMode")
                     .and_then(|v| v.as_str())
-                    .map(str::to_string),
+                    .map(crate::peer::normalize_diffusion_mode),
                 peer_sharing: opts
                     .get("peerSharing")
                     .and_then(|v| v.as_str())
-                    .map(str::to_string),
+                    .map(crate::peer::normalize_peer_sharing),
                 peras_support: opts
                     .get("perasSupport")
                     .and_then(|v| v.as_str())

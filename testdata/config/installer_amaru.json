@@ -35,9 +35,9 @@
   "client_edge_poll_interval_secs": 300,
   "features": {
     "block_sample": true,
-    "peer_events": false,
-    "node_stats": false,
-    "host_stats": false,
+    "peer_events": true,
+    "node_stats": true,
+    "host_stats": true,
     "peer_traceroute": false
   }
 }

@@ -5,17 +5,21 @@ Field-complete blocksample steps land on target `amaru::blockperf`
 (the client matches `fields.message`; older docs/fixtures may still say
 `amaru::openblockperf`).
 
-## Verdict (2026-12-03)
+## Verdict (2026-12-21)
 
 1. **Blocksamples: yes.** Four DEBUG steps on `amaru::blockperf`
    (`header.announced` → `block.requested` → `block.received` →
    `block.adopted`) fill a complete `BlockSampleGroup`. Join
    `tip.adopt.adopt_kind` when present for fork vs roll-forward.
-2. **Peer events: waiting on Amaru.** Client parsers and fixtures for
-   open / `local_use` / close / restart are scaffolding only
-   (`TODO(amaru-peers)` in `src/amaru.rs`). Product peerevents stay
-   off until Amaru's network stack emits a stable peer lifecycle
-   surface. No dual IG+PS Warm/Hot tracks.
+2. **Peer events: parse current 10.11 traces.** Open on
+   `manager.peer.handshake_completed`, temperature analogue from
+   `local_use` (`none`/`maintenance` → Warm, `diffusion` → Hot), close
+   on `connection_died_handled` / `child_died` / `disconnecting` /
+   `mux.failed`, restart on `shutdown`. Handshake tokens use the same
+   Haskell-style vocabulary as live sessions
+   (`InitiatorOnlyDiffusionMode`, `PeerSharingEnabled`). `local_use` is
+   not Haskell cold/warm/hot. Wizard default is Yes; No still submits
+   samples.
 3. **Operator must enable JSON + blockperf DEBUG**:
    `AMARU_LOG_JSON=true` and
    `AMARU_TRACE=error,amaru=info,amaru::blockperf=debug`.

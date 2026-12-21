@@ -248,6 +248,8 @@ pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()
         );
     }
 
+    print_post_start_checks(&settings);
+
     println!(
         "init complete. config={} binary={}",
         layout.config_file.display(),
@@ -274,16 +276,16 @@ pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()
         );
     } else {
         println!("### Registration options (next step) ###");
-        println!("A) IP registration");
-        println!("`blockperf register-ip`");
-        println!(
-            "Easy path: no pool keys. Binds an API key to this relay's public IP(s)."
-        );
-        println!();
-        println!("B) Calidus registration");
+        println!("A) Calidus registration (preferred when the pool has a Calidus key)");
         println!("`blockperf register-calidus --pool-id <bech32> --calidus-skey <path>`");
         println!(
-            "Or re-run init with --pool-id and --calidus-skey to register and store api_key."
+            "Not bound to one IP. Right path for dual-stack, failover, and IPv6 privacy addresses."
+        );
+        println!();
+        println!("B) IP registration");
+        println!("`blockperf register-ip`");
+        println!(
+            "For a relay with a stable public address and no Calidus key. Dual-stack hosts must prove IPv4 and IPv6."
         );
         println!();
         println!(
@@ -291,7 +293,8 @@ pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()
             layout.config_file.display()
         );
         println!(
-            "Recommended next: A) `blockperf register-ip` (node_name / X-Hostname must be {:?}).",
+            "Recommended next: A) Calidus if you have a pool key; else B) register-ip \
+             (node_name / X-Hostname must be {:?}).",
             settings.node_name
         );
     }
@@ -323,8 +326,10 @@ async fn maybe_register_calidus(settings: &mut AppSettings, opts: &InitOptions) 
         println!("### Registration (optional) ###");
         let do_calidus = confirm_yn(
             "Calidus registration",
-            "Sign an API challenge with your pool Calidus key and store api_key in config.json. \
-             Skip to finish init and register later (register-ip or register-calidus).",
+            "Preferred path when the pool has a Calidus key. The key is not bound to one IP, \
+             so dual-stack and failover keep submitting. Sign a challenge and store api_key. \
+             Skip to finish init; register later with register-calidus, or register-ip for a \
+             stable public relay without Calidus.",
             "one short HTTPS round-trip; needs calidus.skey on this host",
             false,
             "Register with Calidus now?",
@@ -400,10 +405,6 @@ fn apply_kind_defaults(settings: &mut AppSettings) {
 
 fn apply_unattended_defaults(settings: &mut AppSettings) -> Result<()> {
     resolve_node_kind(settings)?;
-    if settings.node_kind == "amaru" {
-        // Product default until Amaru network stack emits peer_events.
-        settings.features.peer_events = false;
-    }
     if settings.node_systemd_unit.is_empty() {
         if let Some(guess) = pick_default_node_unit(settings.node_kind.as_str()) {
             settings.node_systemd_unit = guess;
@@ -466,8 +467,7 @@ fn run_interactive_wizard(settings: &mut AppSettings, opts: &InitOptions) -> Res
     }
     println!("node_kind={}", settings.node_kind);
     if settings.node_kind == "amaru" {
-        // Default off until Amaru emits peer_events; wizard still asks.
-        settings.features.peer_events = false;
+        settings.features.peer_events = true;
     }
 
     // 2) Node systemd unit (establishment dependency for PartOf/After)
@@ -619,6 +619,12 @@ fn prompt_node_name(settings: &mut AppSettings) -> Result<()> {
         let candidate = raw.trim();
         match validate_node_name(candidate) {
             Ok(()) => {
+                if is_generic_hostname(candidate) {
+                    println!(
+                        "warning: {candidate:?} is a generic label. Prefer a unique \
+                         per-node hostname (not a container id, image name, or 'relay')."
+                    );
+                }
                 settings.node_name = candidate.to_string();
                 return Ok(());
             }
@@ -662,19 +668,16 @@ fn prompt_feature_flags(settings: &mut AppSettings) -> Result<()> {
     let peer_default = settings.features.peer_events;
     settings.features.peer_events = confirm_feature(
         "peer_events",
-        if peer_default {
-            "Track peer connection lifecycle (open / temperature / close)."
-        } else {
-            "Track peer connection lifecycle (open / temperature / close). \
-             Recommended off for Amaru until its network stack emits these signals."
-        },
+        "Track peer connection lifecycle (open / temperature / close). \
+         Session remotes and handshake fields leave the host. \
+         Answer n to opt out; block samples still submit.",
         "low (in-memory peer map)",
         peer_default,
     )?;
 
     settings.features.node_stats = confirm_feature(
         "node_stats",
-        "Periodically collect node process version / RSS (and related).",
+        "Periodically collect node process version / RSS and NtN listen endpoints.",
         "negligible (hourly by default)",
         true,
     )?;
@@ -804,6 +807,41 @@ fn guess_node_unit(kind: &str) -> Option<String> {
         "amaru" => Some("amaru.service".into()),
         "haskell" => Some("cardano-node.service".into()),
         _ => None,
+    }
+}
+
+fn is_generic_hostname(name: &str) -> bool {
+    let n = name.trim();
+    matches!(n, "amaru" | "relay" | "node" | "cardano" | "cardano-node")
+        || (n.len() == 12 && n.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+fn print_post_start_checks(settings: &AppSettings) {
+    let listen = crate::listen::derive_listen(settings, None);
+    println!();
+    println!("### Post-start checks ###");
+    if listen.endpoints.is_empty() {
+        println!(
+            "warning: could not derive NtN listen endpoints (source={}). \
+             Samples may fall back to config local_port={}.",
+            listen.source, settings.local_port
+        );
+    } else {
+        println!(
+            "listen_endpoints={:?} listen_source={}",
+            listen.endpoints, listen.source
+        );
+    }
+    if !settings.features.node_stats {
+        println!(
+            "warning: node_stats refused; listen assignment falls back to client_ip + inventory"
+        );
+    }
+    if !settings.features.host_stats {
+        println!("warning: host_stats refused");
+    }
+    if !settings.features.peer_events {
+        println!("warning: peer_events refused; block samples still submit");
     }
 }
 
@@ -1175,10 +1213,7 @@ mod tests {
             node_unit_name: "cardano-tracer".into(),
             ..Default::default()
         };
-        assert_eq!(
-            journal_prompt_default(&settings),
-            "amaru-r-mainnet.service"
-        );
+        assert_eq!(journal_prompt_default(&settings), "amaru-r-mainnet.service");
     }
 
     #[test]

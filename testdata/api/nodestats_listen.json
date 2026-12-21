@@ -1,0 +1,17 @@
+{
+  "at": "2026-12-21T12:00:00.000Z",
+  "node_name": "rapide-amaru-r-mainnet",
+  "network": "mainnet",
+  "node_kind": "amaru",
+  "node_version": "10.11.20261217 (d1f9771)",
+  "pid": 4051347,
+  "rss_bytes": 123456789,
+  "vsz_bytes": null,
+  "threads": 12,
+  "uptime_seconds": 3600,
+  "listen_endpoints": [
+    {"addr": "0.0.0.0", "port": 3011},
+    {"addr": "::", "port": 3011}
+  ],
+  "listen_source": "cmdline"
+}
