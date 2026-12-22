@@ -309,7 +309,7 @@ async fn main() -> Result<()> {
         logfile_host_filter,
         node_systemd_unit,
     );
-    let settings = load_settings(config_path.as_deref(), overrides)?;
+    let settings = load_settings(config_path.as_deref(), overrides.clone())?;
     let _ = tracing_subscriber::fmt()
         .with_env_filter(env_filter_for_settings(&settings.log_level)?)
         .try_init();
@@ -330,6 +330,17 @@ async fn main() -> Result<()> {
             unreachable!()
         }
         Commands::Run { .. } => {
+            let mut settings = settings;
+            if let Some(path) = config_path.as_deref() {
+                match openblockperf::config_migrate::apply_missing_defaults(path) {
+                    Ok(audit) if !audit.is_empty() => {
+                        audit.print_applied();
+                        settings = load_settings(Some(path), overrides.clone())?;
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!(error = %e, "config migrate on start failed"),
+                }
+            }
             info!(
                 network = settings.network.as_str(),
                 node = %settings.node_name,
@@ -338,10 +349,34 @@ async fn main() -> Result<()> {
             );
             let sidecar = openblockperf::host_bench::sidecar_for_runtime(config_path.as_deref());
             let submit_settings = settings.clone();
+            let sidecar_submit = sidecar.clone();
             tokio::spawn(async move {
-                let _ = openblockperf::host_bench::submit_pending_bench(&submit_settings, &sidecar)
-                    .await;
+                let _ = openblockperf::host_bench::submit_pending_bench(
+                    &submit_settings,
+                    &sidecar_submit,
+                )
+                .await;
             });
+            if settings.features.host_bench
+                && openblockperf::host_bench::sidecar_needs_run(&sidecar, CLIENT_VERSION)
+            {
+                let bench_settings = settings.clone();
+                let install_dir = sidecar
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| PathBuf::from(DEFAULT_INSTALL_DIR));
+                tokio::spawn(async move {
+                    if let Err(e) = openblockperf::host_bench::run_persist_and_maybe_submit(
+                        &bench_settings,
+                        &install_dir,
+                        CLIENT_VERSION,
+                    )
+                    .await
+                    {
+                        tracing::warn!(error = %e, "host bench on start failed");
+                    }
+                });
+            }
             Blockperf::new(settings).start().await
         }
         Commands::HostBench { install_dir } => {
@@ -365,6 +400,14 @@ async fn main() -> Result<()> {
             )
             .await?;
             report.print_human();
+            if let Some(path) = config_path.as_deref() {
+                match openblockperf::config_migrate::audit_config_file(path) {
+                    Ok(audit) => audit.print_doctor(path),
+                    Err(e) => println!("  config_keys: could not audit {}: {e}", path.display()),
+                }
+            } else {
+                println!("  config_file: (none loaded; pass --config to audit keys)");
+            }
             Ok(())
         }
         Commands::Init {

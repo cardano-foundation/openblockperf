@@ -112,8 +112,17 @@ for anonymous mainnet comparison. No extra identity fields are collected.
 - Scores live in `/opt/cardano/openblockperf/host-bench.json` (`chmod 640`), not
   in operator-edited `config.json`. Hand-edited score keys in config are ignored.
 - `init --yes` skips the bench unless `--bench` is passed.
-- After a successful `blockperf update --yes`, the bench re-runs only when
-  `features.host_bench` is true.
+- If `features.host_stats` is already true, a missing `features.host_bench` defaults
+  to Yes. The bench prompt defaults to No only when host stats were declined.
+- After a successful update, the bench re-runs when `features.host_bench` is true.
+
+## Older config files
+
+`blockperf doctor` lists keys the current client uses that the file never stored,
+and suggests defaults. Interactive `blockperf update` asks for those values.
+`blockperf update --yes` writes the suggested defaults and prints the new keys.
+The first start of a newer binary also fills missing keys unattended, so an
+upgrade from an older updater still picks up defaults.
 - Submit uses the existing ApiKey and `X-Hostname`. If registration has not
   happened yet, the sidecar is kept and submitted on the first `blockperf run`
   that has a key. A missing backend endpoint (404) is logged; samples continue.

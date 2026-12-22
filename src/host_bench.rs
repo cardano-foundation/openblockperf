@@ -184,9 +184,15 @@ fn run_host_bench_recipe(
         .map(|n| n.get() as u32)
         .unwrap_or(1);
     let cpu_single_ms = bench_cpu_single(recipe.cpu_single_iters)?;
+    print_progress("CPU single", cpu_single_ms);
     let cpu_multi_ms = bench_cpu_multi(cpu_cores.max(1), recipe.cpu_multi_iters_per_thread)?;
+    print_progress("CPU multi", cpu_multi_ms);
     let (mem_write_mib_s, mem_read_mib_s) = bench_memory(recipe.mem_bytes)?;
+    print_progress("Memory write", mem_write_mib_s.round() as u64);
+    print_progress("Memory read", mem_read_mib_s.round() as u64);
     let (disk_write_mib_s, disk_read_mib_s) = bench_disk(&work_dir, recipe.disk_files)?;
+    print_progress("Disk write", disk_write_mib_s.round() as u64);
+    print_progress("Disk read", disk_read_mib_s.round() as u64);
 
     let mut result = HostBenchResult {
         bench_version: BENCH_VERSION,
@@ -217,6 +223,19 @@ fn run_host_bench_recipe(
         "host bench complete"
     );
     Ok(result)
+}
+
+fn print_progress(label: &str, value: u64) {
+    println!("{label}: {value}");
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+}
+
+/// True when this client version has not yet stored a sidecar result.
+pub fn sidecar_needs_run(path: &Path, client_version: &str) -> bool {
+    match load_sidecar(path) {
+        Ok(Some(r)) => r.client_version != client_version,
+        _ => true,
+    }
 }
 
 fn writable_work_dir(preferred: &Path) -> Result<PathBuf> {
@@ -457,6 +476,17 @@ mod tests {
         let raw = serde_json::to_string_pretty(&r).unwrap();
         fs::write(&path, raw).unwrap();
         assert!(load_sidecar(&path).unwrap().is_none());
+    }
+
+    #[test]
+    fn sidecar_needs_run_when_missing_or_other_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = sidecar_path(dir.path());
+        assert!(sidecar_needs_run(&path, "3.11.261222"));
+        let r = sample();
+        write_sidecar(&path, &r).unwrap();
+        assert!(!sidecar_needs_run(&path, "3.11.261222"));
+        assert!(sidecar_needs_run(&path, "3.11.261223"));
     }
 
     #[test]

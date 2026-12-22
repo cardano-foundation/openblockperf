@@ -53,7 +53,8 @@ markers (`header.announced` / `block.*` / `amaru::blockperf`), because a plain
 tail of a few hundred lines is often only consensus DEBUG noise.
 
 Reports: source access, log format, detected node, peer/block signal counts,
-whether a complete sample was observed, and node-logging readiness.
+whether a complete sample was observed, node-logging readiness, and any config
+keys the current client expects that the loaded file never stored.
 Distinguishes **config error** vs **insufficient evidence** in a quiet window.
 
 When startup markers are missing (common if the node was not restarted
@@ -131,6 +132,7 @@ blockperf completions bash --stdout # print script only (for piping)
 
 ```shell
 blockperf update --check
+sudo blockperf update
 sudo blockperf update --yes
 sudo blockperf update --yes --version 3.11.261202
 sudo blockperf update --yes --allow-beta
@@ -141,6 +143,8 @@ Official GitHub Releases (musl) are the default; latest **stable** only unless
 `--allow-beta`. Provenance is recorded under
 `${INSTALL_DIR}/install-provenance.json`. Concurrent updates are serialized;
 the previous binary is kept as `bin/blockperf.prev`.
+Interactive update (TTY, no `--yes`) asks for any missing config keys and
+suggests defaults. `--yes` writes those defaults without asking.
 
 `doctor` / `init` / other CLI commands print a banner when a newer stable
 exists. The `run` service logs the same notice about every six hours.

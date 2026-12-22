@@ -484,11 +484,19 @@ pub fn apply_config_file(settings: &mut AppSettings, path: &Path) -> Result<()> 
     if !path.is_file() {
         bail!("config file not found: {}", path.display());
     }
-    let raw = std::fs::read_to_string(path)
-        .map_err(|e| anyhow!("cannot read {}: {e}", path.display()))?;
-    let value = parse_config_value(&raw, path)?;
+    let value = load_config_value(path)?;
     merge_config_value(settings, &value)?;
     Ok(())
+}
+
+/// Parse a JSON/YAML config file into a raw value (no defaults applied).
+pub fn load_config_value(path: &Path) -> Result<serde_json::Value> {
+    if !path.is_file() {
+        bail!("config file not found: {}", path.display());
+    }
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| anyhow!("cannot read {}: {e}", path.display()))?;
+    parse_config_value(&raw, path)
 }
 
 fn parse_config_value(raw: &str, path: &Path) -> Result<serde_json::Value> {

@@ -110,6 +110,11 @@ pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()
         )
         .await?;
         report.print_human();
+        if layout.config_file.is_file() {
+            if let Ok(audit) = crate::config_migrate::audit_config_file(&layout.config_file) {
+                audit.print_doctor(&layout.config_file);
+            }
+        }
         let logging_cfg_err = report
             .logging_readiness
             .as_ref()
@@ -753,7 +758,7 @@ fn prompt_feature_flags(settings: &mut AppSettings) -> Result<()> {
          No extra identity fields are collected. Scores are stored in \
          host-bench.json next to config, not in operator-edited config.json.",
         "about 1 minute once at setup and after each successful update",
-        true,
+        settings.features.host_stats,
     )?;
 
     // peer_traceroute is not implemented yet; keep off until a future release.

@@ -9,6 +9,7 @@ pub mod blocksample;
 pub mod calidus;
 pub mod completions_cmd;
 pub mod config;
+pub mod config_migrate;
 pub mod discovery;
 pub mod doctor;
 pub mod ekg;

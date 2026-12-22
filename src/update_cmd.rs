@@ -137,8 +137,12 @@ pub async fn run_update(opts: UpdateOptions) -> Result<()> {
         }
     }
 
-    if !opts.yes {
+    let interactive = !opts.yes && crate::config_migrate::stdin_is_tty();
+    if !opts.yes && !interactive {
         bail!("refusing to update without --yes (non-interactive confirmation)");
+    }
+    if interactive && !confirm_update()? {
+        bail!("update aborted");
     }
 
     let _lock = UpdateLock::acquire(&layout, STALE_LOCK)?;
@@ -196,10 +200,42 @@ pub async fn run_update(opts: UpdateOptions) -> Result<()> {
         restart_and_verify(&layout)?;
     }
 
+    migrate_config_after_update(&layout, interactive);
+
     maybe_rerun_host_bench(&layout);
 
     println!("update complete → {}", layout.bin_path.display());
     Ok(())
+}
+
+fn confirm_update() -> Result<bool> {
+    print!("Apply this update and fill any missing config defaults? [Y/n] ");
+    use std::io::{self, Write};
+    let _ = io::stdout().flush();
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    let t = line.trim().to_ascii_lowercase();
+    if t.is_empty() {
+        return Ok(true);
+    }
+    Ok(matches!(t.as_str(), "y" | "yes"))
+}
+
+/// Fill keys an older config never stored. Interactive asks; --yes writes defaults.
+fn migrate_config_after_update(layout: &InstallLayout, interactive: bool) {
+    if !layout.config_file.is_file() {
+        return;
+    }
+    let result = if interactive {
+        crate::config_migrate::prompt_missing_keys(&layout.config_file)
+    } else {
+        crate::config_migrate::apply_missing_defaults(&layout.config_file)
+    };
+    match result {
+        Ok(audit) if !audit.is_empty() && !interactive => audit.print_applied(),
+        Ok(_) => {}
+        Err(e) => eprintln!("config migrate after update failed: {e}"),
+    }
 }
 
 /// Re-run the bench with the newly installed binary when the operator consented.
