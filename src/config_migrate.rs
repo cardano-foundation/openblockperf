@@ -470,7 +470,10 @@ mod tests {
         )
         .unwrap();
         let audit = apply_missing_defaults(&path).unwrap();
-        assert!(audit.missing.iter().any(|k| k.path == "features.host_bench"));
+        assert!(audit
+            .missing
+            .iter()
+            .any(|k| k.path == "features.host_bench"));
         let raw = load_config_value(&path).unwrap();
         assert_eq!(raw["api_key"], "keep-me");
         assert_eq!(raw["features"]["host_bench"], true);

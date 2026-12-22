@@ -216,8 +216,10 @@ impl Blockperf {
             let metrics = metrics.clone();
             let pending_reports = pending_reports.clone();
             let cancel = cancel.clone();
-            let listen = listen.clone();
-            let node_version = node_version.clone();
+            let stamp = SampleNodeStamp {
+                listen: listen.clone(),
+                node_version: node_version.clone(),
+            };
             set.spawn(async move {
                 send_block_samples(
                     settings,
@@ -225,8 +227,7 @@ impl Blockperf {
                     api,
                     pending_reports,
                     metrics,
-                    listen,
-                    node_version,
+                    stamp,
                     cancel,
                 )
                 .await
@@ -696,14 +697,19 @@ async fn process_events(
     } // end reconnect loop
 }
 
+/// Live node identity stamped onto outbound block samples.
+struct SampleNodeStamp {
+    listen: Arc<RwLock<ListenSet>>,
+    node_version: Arc<RwLock<String>>,
+}
+
 async fn send_block_samples(
     settings: Arc<AppSettings>,
     groups: Arc<Mutex<HashMap<String, BlockSampleGroup>>>,
     api: Arc<Mutex<ApiClient>>,
     pending_reports: Arc<Mutex<Vec<crate::peer_tracker::PeerReport>>>,
     metrics: Option<SharedMetrics>,
-    listen: Arc<RwLock<ListenSet>>,
-    node_version: Arc<RwLock<String>>,
+    stamp: SampleNodeStamp,
     cancel: CancellationToken,
 ) -> Result<()> {
     let mut tick = interval(Duration::from_secs(
@@ -744,7 +750,7 @@ async fn send_block_samples(
         }
         for (_, mut sample) in ready {
             {
-                let set = listen.read().await;
+                let set = stamp.listen.read().await;
                 if let Some(ep) = set.primary() {
                     sample.local_addr = ep.addr.clone();
                     sample.local_port = ep.port as i32;
@@ -755,7 +761,7 @@ async fn send_block_samples(
             if !kind.is_empty() && kind != "auto" {
                 sample.node_vendor = Some(kind.to_string());
             }
-            let ver = node_version.read().await.clone();
+            let ver = stamp.node_version.read().await.clone();
             if !ver.is_empty() && ver != "unknown" {
                 sample.node_version = Some(ver);
             }

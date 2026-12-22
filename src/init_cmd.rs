@@ -341,9 +341,7 @@ async fn maybe_register_calidus(settings: &mut AppSettings, opts: &InitOptions) 
 
     let (pool_id, skey_path) = if let Some(pair) = flag_pair {
         pair
-    } else if opts.yes {
-        return Ok(());
-    } else if crate::config::has_api_key(settings) {
+    } else if opts.yes || crate::config::has_api_key(settings) {
         return Ok(());
     } else {
         println!();

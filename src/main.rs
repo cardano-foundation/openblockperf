@@ -319,8 +319,7 @@ async fn main() -> Result<()> {
     if !matches!(
         cli.command,
         Commands::Run { .. } | Commands::Version | Commands::HostBench { .. }
-    )
-        && settings.check_updates != openblockperf::config::CheckUpdates::Off
+    ) && settings.check_updates != openblockperf::config::CheckUpdates::Off
     {
         print_cli_update_banner().await;
     }
