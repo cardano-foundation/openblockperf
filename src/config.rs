@@ -158,6 +158,8 @@ pub struct FeatureFlags {
     pub node_stats: bool,
     /// Host resource stats (CPU/mem/disk).
     pub host_stats: bool,
+    /// Consent for the one-shot CPU/memory/disk bench (scores live in host-bench.json).
+    pub host_bench: bool,
     /// TCP traceroute enrichment on peer_events; requires peer_events.
     pub peer_traceroute: bool,
 }
@@ -169,6 +171,7 @@ impl Default for FeatureFlags {
             peer_events: true,
             node_stats: true,
             host_stats: true,
+            host_bench: false,
             peer_traceroute: false,
         }
     }
@@ -680,6 +683,9 @@ fn merge_features(flags: &mut FeatureFlags, value: &serde_json::Value) -> Result
     if let Some(v) = obj.get("host_stats").or_else(|| obj.get("hoststats")) {
         flags.host_stats = require_bool(v, "features.host_stats")?;
     }
+    if let Some(v) = obj.get("host_bench").or_else(|| obj.get("hostbench")) {
+        flags.host_bench = require_bool(v, "features.host_bench")?;
+    }
     if let Some(v) = obj.get("peer_traceroute").or_else(|| obj.get("traceroute")) {
         flags.peer_traceroute = require_bool(v, "features.peer_traceroute")?;
     }
@@ -988,6 +994,7 @@ mod tests {
         assert!(settings.features.peer_events);
         assert!(settings.features.node_stats);
         assert!(settings.features.host_stats);
+        assert!(!settings.features.host_bench);
         assert_eq!(settings.ekg_url, "http://127.0.0.1:8889/metrics");
     }
 
@@ -1034,6 +1041,25 @@ mod tests {
         assert!(settings.features.block_sample);
         assert!(!settings.features.peer_events);
         assert!(settings.features.node_stats);
+        assert!(settings.features.host_stats);
+    }
+
+    #[test]
+    fn host_bench_consent_loads_and_score_keys_are_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bench.json");
+        std::fs::write(
+            &path,
+            r#"{
+              "features": { "host_bench": true, "cpu_single_ms": 1 },
+              "cpu_single_ms": 12,
+              "score_sha256": "deadbeef",
+              "mem_write_mib_s": 999
+            }"#,
+        )
+        .unwrap();
+        let settings = load_settings(Some(&path), CliOverrides::default()).unwrap();
+        assert!(settings.features.host_bench);
         assert!(settings.features.host_stats);
     }
 

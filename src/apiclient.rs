@@ -240,6 +240,15 @@ impl ApiClient {
         Ok(())
     }
 
+    pub async fn submit_hostbench(
+        &mut self,
+        result: &crate::host_bench::HostBenchResult,
+    ) -> Result<()> {
+        let body = result.submit_body();
+        let _: serde_json::Value = self.post_json("submit/hostbench", &body).await?;
+        Ok(())
+    }
+
     /// Returns `true` when an HTTP submit was performed.
     pub async fn submit_peer_report(&mut self, report: &PeerReport) -> Result<bool> {
         if !report.change_type.reportable() && report.event_role == EventRole::Temperature {

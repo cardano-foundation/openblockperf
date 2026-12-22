@@ -13,6 +13,7 @@ pub mod discovery;
 pub mod doctor;
 pub mod ekg;
 pub mod events;
+pub mod host_bench;
 pub mod init_cmd;
 pub mod install_paths;
 #[cfg(test)]

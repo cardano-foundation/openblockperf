@@ -48,6 +48,13 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(method("POST"))
+            .and(path_regex(r".*/submit/hostbench$"))
+            .respond_with(ResponseTemplate::new(202).set_body_json(serde_json::json!({
+                "status": "queued"
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
             .and(path_regex(r".*/registration/ip/proof$"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "token": "proof-token",
@@ -241,6 +248,86 @@ mod tests {
         assert_eq!(host_body["cpu_cores"], 8);
         assert_eq!(host_body["disk_path"], "/");
         assert!(host_body.get("startup_host").is_none());
+    }
+
+    fn sample_bench() -> crate::host_bench::HostBenchResult {
+        let mut r = crate::host_bench::HostBenchResult {
+            bench_version: 1,
+            client_version: CLIENT_VERSION.to_string(),
+            at: "2026-12-22T08:00:00.000Z".into(),
+            duration_ms: 1200,
+            cpu_single_ms: 100,
+            cpu_multi_ms: 40,
+            cpu_cores: 4,
+            arch: "x86_64".into(),
+            os: "linux".into(),
+            mem_write_mib_s: 1000.0,
+            mem_read_mib_s: 2000.0,
+            disk_write_mib_s: 50.0,
+            disk_read_mib_s: 80.0,
+            disk_files: 256,
+            disk_file_bytes: crate::host_bench::DISK_FILE_BYTES,
+            score_sha256: String::new(),
+            submitted: false,
+        };
+        r.score_sha256 = r.compute_hash();
+        r
+    }
+
+    #[tokio::test]
+    async fn mock_hostbench_post() {
+        let server = mock_edge().await;
+        let base = format!("{}/mainnet/api/v0/", server.uri());
+        let mut settings = settings_for(&base);
+        settings.node_name = "cn011".into();
+        settings.features.host_bench = true;
+
+        let mut api = ApiClient::new(settings.clone(), true).await.unwrap();
+        let bench = sample_bench();
+        api.submit_hostbench(&bench).await.unwrap();
+
+        let received = server.received_requests().await.unwrap();
+        let req = received
+            .iter()
+            .find(|r| r.url.path().ends_with("/submit/hostbench"))
+            .expect("hostbench POST");
+        assert_eq!(
+            req.headers.get("x-api-key").map(|v| v.to_str().unwrap()),
+            Some("test-key")
+        );
+        assert_eq!(
+            req.headers.get("x-hostname").map(|v| v.to_str().unwrap()),
+            Some("cn011")
+        );
+        let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+        assert_eq!(body["bench_version"], 1);
+        assert_eq!(body["disk_file_bytes"], 30720);
+        assert!(body.get("submitted").is_none());
+        assert!(body.get("score_sha256").is_none());
+    }
+
+    #[tokio::test]
+    async fn hostbench_404_keeps_sidecar_unsubmitted() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path_regex(r".*/submit/hostbench$"))
+            .respond_with(ResponseTemplate::new(404).set_body_string("missing"))
+            .mount(&server)
+            .await;
+        let base = format!("{}/mainnet/api/v0/", server.uri());
+        let mut settings = settings_for(&base);
+        settings.features.host_bench = true;
+        settings.api_request_retries = 0;
+
+        let dir = tempfile::tempdir().unwrap();
+        let sidecar = dir.path().join("host-bench.json");
+        crate::host_bench::write_sidecar(&sidecar, &sample_bench()).unwrap();
+        let ok = crate::host_bench::submit_pending_bench(&settings, &sidecar)
+            .await
+            .unwrap();
+        assert!(!ok);
+        let loaded = crate::host_bench::load_sidecar(&sidecar).unwrap().unwrap();
+        assert!(!loaded.submitted);
     }
 
     #[tokio::test]

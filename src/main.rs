@@ -120,6 +120,14 @@ enum Commands {
         /// Record provenance as local-build (installer LOCAL_BINARY path)
         #[arg(long)]
         local_build: bool,
+        /// Unattended: also run the host performance bench (skipped by `init --yes` otherwise)
+        #[arg(long)]
+        bench: bool,
+    },
+    /// Run the consented host CPU/memory/disk bench and submit if possible
+    HostBench {
+        #[arg(long, default_value = DEFAULT_INSTALL_DIR)]
+        install_dir: PathBuf,
     },
     /// Upgrade the managed binary (shared path for shell --update)
     Update {
@@ -271,10 +279,17 @@ async fn main() -> Result<()> {
         };
 
     let config_path = cli.config.clone().or_else(|| {
+        if let Commands::HostBench { install_dir } = &cli.command {
+            let p = install_dir.join("config.json");
+            if p.is_file() {
+                return Some(p);
+            }
+        }
         matches!(
             cli.command,
             Commands::Doctor { .. }
                 | Commands::Run { .. }
+                | Commands::HostBench { .. }
                 | Commands::RegisterCalidus { .. }
                 | Commands::RegisterIp { .. }
                 | Commands::WebAccessToken { .. }
@@ -301,7 +316,10 @@ async fn main() -> Result<()> {
 
     // Best-effort update banner on interactive CLI commands (not on `run`),
     // gated by check_updates (default notify).
-    if !matches!(cli.command, Commands::Run { .. } | Commands::Version)
+    if !matches!(
+        cli.command,
+        Commands::Run { .. } | Commands::Version | Commands::HostBench { .. }
+    )
         && settings.check_updates != openblockperf::config::CheckUpdates::Off
     {
         print_cli_update_banner().await;
@@ -318,7 +336,16 @@ async fn main() -> Result<()> {
                 log_level = %settings.log_level,
                 "starting blockperf"
             );
+            let sidecar = openblockperf::host_bench::sidecar_for_runtime(config_path.as_deref());
+            let submit_settings = settings.clone();
+            tokio::spawn(async move {
+                let _ = openblockperf::host_bench::submit_pending_bench(&submit_settings, &sidecar)
+                    .await;
+            });
             Blockperf::new(settings).start().await
+        }
+        Commands::HostBench { install_dir } => {
+            openblockperf::host_bench::run_host_bench_cmd(settings, &install_dir).await
         }
         Commands::Doctor {
             window,
@@ -357,6 +384,7 @@ async fn main() -> Result<()> {
             node_systemd_unit,
             pool_id,
             calidus_skey,
+            bench,
             ..
         } => {
             let mut init_opts = InitOptions {
@@ -365,6 +393,7 @@ async fn main() -> Result<()> {
                 dry_run,
                 skip_doctor,
                 apply_node_logging,
+                bench,
                 node_name,
                 node_unit_name,
                 tracer_log_file,

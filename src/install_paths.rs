@@ -48,6 +48,7 @@ pub struct InstallLayout {
     pub bin_path: PathBuf,
     pub prev_bin_path: PathBuf,
     pub config_file: PathBuf,
+    pub host_bench_file: PathBuf,
     pub provenance_path: PathBuf,
     pub lock_path: PathBuf,
     pub service_file: PathBuf,
@@ -81,6 +82,7 @@ impl InstallLayout {
             provenance_path: install_dir.join(PROVENANCE_FILE),
             lock_path: install_dir.join(UPDATE_LOCK_FILE),
             config_file: install_dir.join("config.json"),
+            host_bench_file: install_dir.join(crate::host_bench::SIDECAR_NAME),
             prev_service_file,
             wrapper_path,
             service_file,
@@ -234,6 +236,7 @@ pub fn redact_settings_json(settings: &crate::config::AppSettings) -> serde_json
             "peer_events": settings.features.peer_events,
             "node_stats": settings.features.node_stats,
             "host_stats": settings.features.host_stats,
+            "host_bench": settings.features.host_bench,
             "peer_traceroute": settings.features.peer_traceroute,
         },
     })

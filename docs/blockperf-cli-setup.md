@@ -28,7 +28,7 @@ installer is only the first-touch bootstrap: obtain and verify a binary
 | `local_addr` / `local_port` | Fallback when node listen derivation fails; hourly nodestats carry derived `listen_endpoints` |
 | `obfuscate_internal_ips` | Extra addresses rewritten before submit (legacy key `obfuscate_ips` still loads) |
 | `check_updates` | `off` \| `notify` (default) \| `auto` (attempt `blockperf update --yes` on newer stable) |
-| `features.*` | Underscore names: `block_sample`, `peer_events`, `node_stats`, `host_stats`, `peer_traceroute` (legacy compact names still load) |
+| `features.*` | Underscore names: `block_sample`, `peer_events`, `node_stats`, `host_stats`, `host_bench`, `peer_traceroute` (legacy compact names still load). `host_bench` is consent only; scores stay in `host-bench.json`. |
 
 Legacy file-mode configs that stored the host in `node_unit_name` migrate on
 load into `logfile_host_filter`.
@@ -89,6 +89,10 @@ sudo blockperf init --yes \
   --node-unit-name cardano-tracer.service
 
 sudo blockperf init --dry-run --node-kind amaru
+
+# Unattended init skips the host bench unless --bench is passed
+sudo blockperf init --yes --bench --node-kind haskell \
+  --node-systemd-unit cardano-node.service
 ```
 
 Registration: pass `--pool-id` / `--calidus-skey` to `init`, answer the

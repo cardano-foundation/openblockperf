@@ -100,6 +100,23 @@ Default: `/opt/cardano/openblockperf/config.json` (`chmod 640`).
 | `obfuscate_internal_ips` | Extra IPs rewritten before submit |
 | `check_updates` | `off` / `notify` / `auto` |
 | `features.block_sample` etc. | Collector toggles (underscore names) |
+| `features.host_bench` | Consent for the one-shot CPU/memory/disk bench. Scores are **not** stored in `config.json`. |
+
+## Host performance bench
+
+Interactive `blockperf init` asks once after host stats (default Yes). The test
+runs for about one minute and records a comparable CPU, memory, and disk index
+for anonymous mainnet comparison. No extra identity fields are collected.
+
+- Consent lives in `features.host_bench`.
+- Scores live in `/opt/cardano/openblockperf/host-bench.json` (`chmod 640`), not
+  in operator-edited `config.json`. Hand-edited score keys in config are ignored.
+- `init --yes` skips the bench unless `--bench` is passed.
+- After a successful `blockperf update --yes`, the bench re-runs only when
+  `features.host_bench` is true.
+- Submit uses the existing ApiKey and `X-Hostname`. If registration has not
+  happened yet, the sidecar is kept and submitted on the first `blockperf run`
+  that has a key. A missing backend endpoint (404) is logged; samples continue.
 
 ## Updates (no shell)
 

@@ -3,6 +3,7 @@
 use crate::app::CLIENT_VERSION;
 use crate::install_paths::{
     verify_sha256sums, BinaryProvenance, InstallLayout, InstallProvenance, UpdateLock,
+    DEFAULT_SERVICE_NAME,
 };
 use crate::release_check::{
     check_github_releases, resolve_archive_name, ParsedVersion, GITHUB_REPO,
@@ -65,7 +66,7 @@ struct GhAsset {
 pub async fn run_update(opts: UpdateOptions) -> Result<()> {
     let layout = InstallLayout::from_install_dir(&opts.install_dir);
     let current = layout.read_provenance()?;
-    let running = service_is_active()?;
+    let running = service_is_active()? && service_belongs_to_layout(&layout);
 
     if opts.check_only && opts.version.is_none() && opts.local_artifact_dir.is_none() {
         let notice = check_github_releases(&opts.github_repo).await?;
@@ -195,8 +196,45 @@ pub async fn run_update(opts: UpdateOptions) -> Result<()> {
         restart_and_verify(&layout)?;
     }
 
+    maybe_rerun_host_bench(&layout);
+
     println!("update complete → {}", layout.bin_path.display());
     Ok(())
+}
+
+/// Re-run the bench with the newly installed binary when the operator consented.
+fn maybe_rerun_host_bench(layout: &InstallLayout) {
+    if !layout.config_file.is_file() {
+        return;
+    }
+    let mut settings = crate::config::AppSettings::default();
+    if crate::config::apply_config_file(&mut settings, &layout.config_file).is_err() {
+        return;
+    }
+    if !settings.features.host_bench {
+        return;
+    }
+    println!("re-running host bench with the updated binary...");
+    let status = Command::new(&layout.bin_path)
+        .args([
+            "--config",
+            &layout.config_file.display().to_string(),
+            "host-bench",
+            "--install-dir",
+            &layout.install_dir.display().to_string(),
+        ])
+        .status();
+    match status {
+        Ok(s) if s.success() => {}
+        Ok(s) => {
+            eprintln!(
+                "host bench after update exited {s}; samples continue. Sidecar kept for retry."
+            );
+        }
+        Err(e) => {
+            eprintln!("host bench after update failed to start: {e}");
+        }
+    }
 }
 
 struct Candidate {
@@ -434,6 +472,32 @@ fn service_is_active() -> Result<bool> {
         Ok(s) => Ok(s.success()),
         Err(_) => Ok(false),
     }
+}
+
+/// True when the live unit is this install (WorkingDirectory or ExecStart).
+/// Temp-dir update tests must not restart a host collector.
+fn service_belongs_to_layout(layout: &InstallLayout) -> bool {
+    let out = Command::new("systemctl")
+        .args([
+            "show",
+            DEFAULT_SERVICE_NAME,
+            "-p",
+            "WorkingDirectory",
+            "-p",
+            "ExecStart",
+            "--no-pager",
+        ])
+        .output();
+    let Ok(out) = out else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let install = layout.install_dir.display().to_string();
+    let bin = layout.bin_path.display().to_string();
+    text.contains(&install) || text.contains(&bin)
 }
 
 fn restart_and_verify(layout: &InstallLayout) -> Result<()> {

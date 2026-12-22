@@ -37,6 +37,7 @@
     "peer_events": true,
     "node_stats": true,
     "host_stats": true,
+    "host_bench": false,
     "peer_traceroute": false
   }
 }

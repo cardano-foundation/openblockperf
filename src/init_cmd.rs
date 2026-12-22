@@ -32,6 +32,8 @@ pub struct InitOptions {
     pub service_group: String,
     pub apply_node_logging: bool,
     pub skip_doctor: bool,
+    /// Unattended: run the host bench (`init --yes` skips it unless this is set).
+    pub bench: bool,
     pub binary_source: BinaryProvenance,
     pub binary_version: String,
 }
@@ -56,6 +58,7 @@ impl Default for InitOptions {
             service_group: "openblockperf".into(),
             apply_node_logging: false,
             skip_doctor: false,
+            bench: false,
             binary_source: BinaryProvenance::OfficialRelease,
             binary_version: crate::app::CLIENT_VERSION.to_string(),
         }
@@ -65,6 +68,7 @@ impl Default for InitOptions {
 pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()> {
     let layout = InstallLayout::from_install_dir(&opts.install_dir);
     let existing = layout.exists();
+    let had_config = layout.config_file.is_file();
 
     if existing {
         println!(
@@ -84,6 +88,7 @@ pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()
 
     if opts.yes {
         apply_unattended_defaults(&mut settings)?;
+        apply_unattended_bench_consent(&mut settings, &opts, had_config);
     } else {
         run_interactive_wizard(&mut settings, &opts)?;
     }
@@ -184,6 +189,20 @@ pub async fn run_init(mut settings: AppSettings, opts: InitOptions) -> Result<()
 
     let config_body = render_config_json(&settings)?;
     write_config_atomic(&layout.config_file, &config_body, &opts)?;
+
+    if should_run_init_bench(&opts, &settings) {
+        if let Err(e) = crate::host_bench::run_persist_and_maybe_submit(
+            &settings,
+            &layout.install_dir,
+            &opts.binary_version,
+        )
+        .await
+        {
+            println!("host bench skipped after error: {e}");
+        } else {
+            chown_sidecar(&layout.host_bench_file, &opts);
+        }
+    }
 
     if layout.service_file.is_file() {
         let _ = fs::copy(&layout.service_file, &layout.prev_service_file);
@@ -400,6 +419,44 @@ fn apply_kind_defaults(settings: &mut AppSettings) {
         if settings.ekg_url.contains("12798") {
             settings.ekg_url = "http://127.0.0.1:8889/metrics".into();
         }
+    }
+}
+
+/// Unattended init skips the bench unless `--bench`. Re-init keeps prior consent.
+fn apply_unattended_bench_consent(settings: &mut AppSettings, opts: &InitOptions, existing: bool) {
+    if opts.bench {
+        settings.features.host_bench = true;
+    } else if !existing {
+        settings.features.host_bench = false;
+    }
+}
+
+fn should_run_init_bench(opts: &InitOptions, settings: &AppSettings) -> bool {
+    if opts.dry_run {
+        return false;
+    }
+    if opts.yes {
+        return opts.bench;
+    }
+    settings.features.host_bench
+}
+
+fn chown_sidecar(path: &Path, opts: &InitOptions) {
+    if !path.is_file() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        let _ = Command::new("chown")
+            .args([
+                format!("{}:{}", opts.service_user, opts.service_group),
+                path.display().to_string(),
+            ])
+            .status();
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, opts);
     }
 }
 
@@ -686,6 +743,16 @@ fn prompt_feature_flags(settings: &mut AppSettings) -> Result<()> {
         "host_stats",
         "Periodically collect host CPU / memory / disk usage.",
         "negligible (hourly by default)",
+        true,
+    )?;
+
+    settings.features.host_bench = confirm_feature(
+        "host_bench",
+        "Run a short CPU, memory, and disk speed test (about 1 minute). \
+         Results are used only for anonymous mainnet comparison of host speed. \
+         No extra identity fields are collected. Scores are stored in \
+         host-bench.json next to config, not in operator-edited config.json.",
+        "about 1 minute once at setup and after each successful update",
         true,
     )?;
 
@@ -1070,6 +1137,7 @@ fn render_config_json(settings: &AppSettings) -> Result<String> {
             "peer_events": features.peer_events,
             "node_stats": features.node_stats,
             "host_stats": features.host_stats,
+            "host_bench": features.host_bench,
             "peer_traceroute": features.peer_traceroute,
         },
     });
@@ -1237,6 +1305,52 @@ mod tests {
         };
         apply_unattended_defaults(&mut settings).unwrap();
         assert_eq!(settings.node_unit_name, "amaru-r-mainnet.service");
+    }
+
+    #[test]
+    fn unattended_yes_skips_bench_unless_flag() {
+        let mut settings = AppSettings::default();
+        let opts = InitOptions {
+            yes: true,
+            bench: false,
+            ..Default::default()
+        };
+        apply_unattended_bench_consent(&mut settings, &opts, false);
+        assert!(!settings.features.host_bench);
+        assert!(!should_run_init_bench(&opts, &settings));
+
+        let opts_bench = InitOptions {
+            yes: true,
+            bench: true,
+            ..Default::default()
+        };
+        apply_unattended_bench_consent(&mut settings, &opts_bench, false);
+        assert!(settings.features.host_bench);
+        assert!(should_run_init_bench(&opts_bench, &settings));
+    }
+
+    #[test]
+    fn unattended_reinit_keeps_prior_bench_consent() {
+        let mut settings = AppSettings::default();
+        settings.features.host_bench = true;
+        let opts = InitOptions {
+            yes: true,
+            bench: false,
+            ..Default::default()
+        };
+        apply_unattended_bench_consent(&mut settings, &opts, true);
+        assert!(settings.features.host_bench);
+        assert!(!should_run_init_bench(&opts, &settings));
+    }
+
+    #[test]
+    fn rendered_config_has_consent_without_scores() {
+        let mut settings = AppSettings::default();
+        settings.features.host_bench = true;
+        let body = render_config_json(&settings).unwrap();
+        assert!(body.contains("\"host_bench\": true"));
+        assert!(!body.contains("cpu_single_ms"));
+        assert!(!body.contains("score_sha256"));
     }
 
     #[tokio::test]
